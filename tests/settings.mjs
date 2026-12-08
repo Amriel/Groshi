@@ -384,6 +384,24 @@ try {
       assert.ok(await dp.locator('#' + id).isVisible(), `${name}: #${id} видно`);
     }
 
+    // Вставки build_desktop.py — статичний HTML, тож назву ОС і сховища ключів
+    // підставляє osTexts(). Без неї Mac показував «Запускати з Windows».
+    for (const [plat, os, ks] of [['MacIntel', 'macOS', 'у Keychain macOS'], ['Win32', 'Windows', 'у Диспетчері облікових даних Windows']]) {
+      const {ctx: oc, page: op} = await openDesktop(browser, {width: 1400, platform: plat});
+      const t = await op.evaluate(() => ({
+        run: document.getElementById('rnAutoStart').textContent.trim(),
+        ks: [...document.querySelectorAll('[data-os="ks"]')].map(e => e.textContent),
+        name: [...document.querySelectorAll('[data-os="name"]')].map(e => e.textContent),
+      }));
+      assert.equal(t.run, `Запускати з ${os}`, `${plat}: підпис автозапуску`);
+      assert.ok(t.ks.length >= 3 && t.ks.every(s => s === ks), `${plat}: сховище ключів ${JSON.stringify(t.ks)}`);
+      assert.ok(t.name.length >= 2 && t.name.every(s => s === os), `${plat}: назва ОС ${JSON.stringify(t.name)}`);
+      await op.evaluate(() => go2set('data'));
+      const foot = await op.locator('#dirFiles .setfoot').textContent();
+      assert.ok(foot.includes(ks) && (os === 'Windows' || !foot.includes('Windows')), `${plat}: перелік файлів теки`);
+      await oc.close();
+    }
+
     // Перемикачі й рядки в десктопі. autoStart: стаб IPC, щоб клік не лишив «неочікуваної команди».
     await dp.evaluate(() => { window.__DESK__.autostartOn = () => {}; window.__DESK__.autostartOff = () => {}; });
     await checkSwitches(dp, ['divNotifyCk','newsUk','bkAuto','autoStart'], 'десктоп');

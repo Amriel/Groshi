@@ -15,6 +15,10 @@ tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+# Друга копія (автозапуск --tray + «Відкривати вікна знову» macOS після
+# перезавантаження, або подвійний клік) писала б ті самі JSON паралельно
+# з першою й смикала банк удвічі: останній запис затирав чужі правки.
+tauri-plugin-single-instance = "2"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

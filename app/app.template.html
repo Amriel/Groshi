@@ -3192,6 +3192,7 @@ const IS_MAC = /Mac/.test(navigator.platform || navigator.userAgent || '');
 const modKey = () => IS_MAC ? '⌘' : 'Ctrl+';
 // Де десктопний застосунок кладе ключі: у кожної ОС власне сховище.
 const keyStoreName = () => IS_MAC ? 'у Keychain macOS' : 'у Диспетчері облікових даних Windows';
+const keyStoreFrom = () => IS_MAC ? 'з Keychain macOS' : 'з Диспетчера облікових даних Windows';
 
 /* ── чия категорія головніша ──────────────────────────────────────
    1. те, що людина поставила ЦІЙ операції руками (TXCAT);
@@ -11145,7 +11146,7 @@ function advBuild(){
   el('advApiModel').onchange = () => { store.set('advisorApiModel', el('advApiModel').value.trim() || null); advQuickUi(); };
   el('advKeySet').onclick = advKeyAsk;
   el('advKeyClear').onclick = async () => {
-    if(!await uiConfirm({ title:'Видалити ключ API?', text:'Ключ буде стерто з Диспетчера облікових даних.', ok:'Видалити' })) return;
+    if(!await uiConfirm({ title:'Видалити ключ API?', text:`Ключ буде стерто ${keyStoreFrom()}.`, ok:'Видалити' })) return;
     try{ await D.advisorKeyClear(); }catch(e){ appToast('Не вдалося видалити ключ: ' + String(e && e.message || e)); }
     advKeyRefresh();
   };
