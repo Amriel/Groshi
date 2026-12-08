@@ -111,14 +111,17 @@ const LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
  * state — додаткові ключі сховища (напр. clientsDB для проби Порадника).
  * @returns {Promise<{ctx, page, errors: string[]}>}
  */
-export async function openDesktop(browser, {width, height = 900, theme = 'dark', state: extraState = {}} = {}) {
+export async function openDesktop(browser, {width, height = 900, theme = 'dark', state: extraState = {}, platform = null} = {}) {
   const now = Date.now();
   const boot = {
     xml: syntheticFlexXml(now), binance: syntheticBinance(now), quotes: syntheticQuotes(now),
-    tx: syntheticTx(), theme, logo: LOGO, extraState, fetched: Math.floor(now / 1000) - 7200,
+    tx: syntheticTx(), theme, logo: LOGO, extraState, fetched: Math.floor(now / 1000) - 7200, platform,
   };
   const ctx = await browser.newContext({viewport: {width, height}});
   await ctx.addInitScript(b => {
+    // IS_MAC читає navigator.platform один раз на старті. Без підміни проба
+    // бачила б лише ОС, на якій її запустили (CI — Linux, власник — Mac).
+    if (b.platform) Object.defineProperty(Navigator.prototype, 'platform', {get: () => b.platform});
     // Ціль, watchlist (з котируванням і без), цільова частка й теза —
     // інакше гілки renderInvGoal/renderInvWatch/мітки цілі не малювались би
     // жодного разу і помилку в них не побачила б жодна проба.

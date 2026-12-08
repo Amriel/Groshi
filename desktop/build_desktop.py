@@ -155,7 +155,7 @@ tpl = sub(tpl, """  el('dataInfo').innerHTML = `Операцій: ${TX.length} �
 tpl = sub(tpl, """      <p class="muted subhint">Сторінка може сповістити лише поки вона відкрита — це обмеження
         браузера, а не налаштування. Щоб нагадування приходили й тоді, коли апку закрито,
         експортуйте підписки в календар: у файлі є правило повтору й будильник за вказану кількість днів.</p>""",
-"""      <p class="muted subhint">Сповіщення показує сама апка через центр сповіщень Windows —
+"""      <p class="muted subhint">Сповіщення показує сама апка через центр сповіщень <span data-os="name">Windows</span> —
         вікно для цього відкривати не треба, досить щоб вона сиділа в треї. Експорт у календар лишається
         для телефона: у файлі є правило повтору й будильник за вказану кількість днів.</p>""", 'notif text')
 
@@ -185,7 +185,7 @@ tpl = sub(tpl, """async function askNotify(){
      він є, і показати, як воно виглядатиме. */
   if(!(window.__DESK__ && window.__DESK__.notify)) return;
   window.__DESK__.notify('Гроші', 'Сповіщення увімкнено — нагадування приходитимуть навіть із закритим вікном.');
-  toastSub('Перевірте центр сповіщень Windows — туди щойно пішло тестове.');
+  toastSub(`Перевірте центр сповіщень ${IS_MAC ? 'macOS' : 'Windows'} — туди щойно пішло тестове.`);
   renderSubs();
   notifyDue();
 }""", 'askNotify')
@@ -212,7 +212,7 @@ MONO_HTML = """  <div class="card">
     <div class="cardhead"><h2>Monobank</h2><span class="hint stat"><span class="dot off" id="monoDot" aria-hidden="true"></span><span id="monoState"></span></span></div>
     <p class="muted setlead">Токен читає лише виписку — платежі ним неможливі.
       Кнопка «Де взяти токен» відкриє <b>api.monobank.ua</b> — там вхід через застосунок Monobank
-      і кнопка «Отримати токен». Зберігається в Диспетчері облікових даних Windows, а не у файлі.</p>
+      і кнопка «Отримати токен». Зберігається <span data-os="ks">у Диспетчері облікових даних Windows</span>, а не у файлі.</p>
     <div class="mfields">
       <label class="mf grow"><span>Токен</span>
         <input id="monoTok" type="password" placeholder="вставте токен" autocomplete="off"></label>
@@ -283,7 +283,7 @@ RUN_HTML = """  <div class="setbox">
     <div class="setgcap">Запуск</div>
     <div class="setgrp">
       <label class="setrow">
-        <div class="setrt"><b class="setrn" id="rnAutoStart">Запускати з Windows</b>
+        <div class="setrt"><b class="setrn" id="rnAutoStart">Запускати з <span data-os="name">Windows</span></b>
           <div class="setrd">Апка стартує разом із системою й сидить у треї.</div></div>
         <input type="checkbox" id="autoStart" class="sw" role="switch" aria-labelledby="rnAutoStart">
       </label>
@@ -364,8 +364,8 @@ INV_HTML = """  <div class="card">
       <li>На тій же сторінці знайдіть <b>Flex Web Service Configuration</b> →
         увімкніть → <b>Generate New Token</b>, термін — рік. Токен — у поле нижче.</li>
     </ol>
-    <p class="muted setlead">Токен і Query ID зберігаються в Диспетчері
-      облікових даних Windows, а не у файлі. Перший звіт IBKR формує до двох хвилин —
+    <p class="muted setlead">Токен і Query ID зберігаються
+      <span data-os="ks">у Диспетчері облікових даних Windows</span>, а не у файлі. Перший звіт IBKR формує до двох хвилин —
       апка почекає сама.</p>
     <div class="mfields">
       <label class="mf grow"><span>Токен</span>
@@ -407,8 +407,8 @@ INV_HTML = """  <div class="card">
         Секрет Binance показує лише раз — якщо загубили, створіть ключ заново.</li>
     </ol>
     <p class="muted setlead">Апка перевіряє права ключа і відмовиться від
-      ключа, яким можна щось, крім читання. Ключ і секрет зберігаються в Диспетчері
-      облікових даних Windows, а не у файлі.</p>
+      ключа, яким можна щось, крім читання. Ключ і секрет зберігаються
+      <span data-os="ks">у Диспетчері облікових даних Windows</span>, а не у файлі.</p>
     <div class="mfields">
       <label class="mf grow"><span>API Key</span>
         <input id="binKey" type="password" placeholder="вставте ключ" autocomplete="off"></label>
@@ -496,8 +496,17 @@ async function monoReload(){
   advSnapSoon();                   // нова виписка — нові підсумки для MCP
 }
 
+/* Десктоп збирається один для Windows і macOS, а вставки вище написані
+   статичним HTML. Без підміни Mac показував «Запускати з Windows» і
+   «Диспетчер облікових даних», хоча ключі там у Keychain. */
+function osTexts(){
+  document.querySelectorAll('[data-os="ks"]').forEach(e=>{ e.textContent = keyStoreName(); });
+  document.querySelectorAll('[data-os="name"]').forEach(e=>{ e.textContent = IS_MAC ? 'macOS' : 'Windows'; });
+}
+
 function monoWire(){
   if(!el('monoSave')) return;
+  osTexts();
   monoRenderAccs(); monoRenderState();
   dirShow();
   autoWire();
@@ -941,7 +950,7 @@ async function dirShow(){
         <div class="setrow dirrow"><span class="setrn"><code>${esc(f)}</code></span>
           <span class="setrd">${esc(d)}</span></div>`).join('') + `</div>`
     + `<p class="muted setfoot">
-         Токена серед них немає — він у Диспетчері облікових даних Windows.
+         Токена серед них немає — він ${keyStoreName()}.
          Скопіювати теку = зробити повний бекап; повернути на місце — і все на місці.</p>`;
 }
 

@@ -1260,6 +1260,18 @@ fn auto_sync(app: tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        // Першим: друга копія мусить піти до того, як прочитає дані чи
+        // запустить синхронізацію. Її аргументи приходять сюди, у першу.
+        // Тихий запуск (--tray від автозапуску) вікна не відкриває, бо
+        // інакше воно вистрибувало б щоразу після входу в систему.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--tray") { return; }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
