@@ -153,8 +153,18 @@ has(tp, 'позичила', 'pseudo: примітка є'); hasnt(tp, 'Альф�
 const tpv = await call(fresh, 'transactions', {account: 'Приват'}, true);
 has(tpv, 'Знайдено 2 ', 'pseudo: операції Привату є'); hasnt(tpv, 'Бета', 'pseudo: платник ФОП з Привату прихований');
 
-// у MCP немає коду запису
-for (const f of fs.readdirSync(path.join(root, 'mcp')).filter(f => f.endsWith('.js')))
-  assert.ok(!/\b(writeFile|appendFile|createWriteStream)/.test(fs.readFileSync(path.join(root, 'mcp', f), 'utf8')), `запис у mcp/${f}`);
+// Запис у MCP — лише write.js і лише в чергу inbox/ (апка застосовує команди сама);
+// решта файлів, як і раніше, без коду запису.
+for (const f of fs.readdirSync(path.join(root, 'mcp')).filter(f => f.endsWith('.js') && f !== 'write.js'))
+  assert.ok(!/\b(writeFile|appendFile|createWriteStream|renameSync|unlinkSync)/.test(fs.readFileSync(path.join(root, 'mcp', f), 'utf8')), `запис у mcp/${f}`);
+{
+  const w = fs.readFileSync(path.join(root, 'mcp', 'write.js'), 'utf8');
+  // Лише код, не коментарі: шапка write.js якраз пояснює, чому не state.json.
+  const code = w.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  // Файли черги (`${id}.json`) можна; назви файлів даних апки — ні.
+  assert.ok(!/\b(appendFile|createWriteStream)|\b(state|location|mono_raw|legacy|inv_cache|advice_cache|quotes|nbu_rates)\.json/.test(code), 'write.js не пише в дані апки');
+  for (const m of w.matchAll(/fs\.(writeFileSync|renameSync|unlinkSync)\(([^,)]+)/g))
+    assert.ok(/^(tmp|res|p|cmdPath)$/.test(m[2].trim()), `write.js пише лише у файли черги: ${m[0]}`);
+}
 
 console.log('mcp_snapshot: знімок, фільтри, категорії, підписки, свіжість, знеособлення — OK');

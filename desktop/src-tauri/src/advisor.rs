@@ -513,7 +513,9 @@ pub fn mcp_config(resource_dir: &Path, data_dir: &Path, node: Option<&Path>) -> 
     json!({"mcpServers": {"groshi": {
         "command": node.map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "node".to_string()),
         "args": [js],
-        "env": {"GROSHI_DIR": data_dir.to_string_lossy(), "GROSHI_PSEUDO": "1"}
+        // GROSHI_WRITE явно "0": claude передає MCP своє середовище, і успадкований
+        // прапорець дав би моделі, що читає текст із банку, інструменти запису.
+        "env": {"GROSHI_DIR": data_dir.to_string_lossy(), "GROSHI_PSEUDO": "1", "GROSHI_WRITE": "0"}
     }}})
 }
 
@@ -1336,6 +1338,7 @@ mod tests {
     fn mcp_config_shape() {
         let c = mcp_config(Path::new(r"C:\res"), Path::new(r"C:\data"), None);
         assert_eq!(c["mcpServers"]["groshi"]["env"]["GROSHI_PSEUDO"], "1");
+        assert_eq!(c["mcpServers"]["groshi"]["env"]["GROSHI_WRITE"], "0", "Порадник не отримує запису");
         assert_eq!(c["mcpServers"]["groshi"]["env"]["GROSHI_DIR"], r"C:\data");
         assert!(c["mcpServers"]["groshi"]["args"][0].as_str().unwrap().ends_with("groshi-mcp.js"));
     }

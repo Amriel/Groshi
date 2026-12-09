@@ -81,8 +81,12 @@ node mcp/selftest.js
 або Keychain macOS (`keyring` з фічами `windows-native` + `apple-native`).
 
 **MCP** (`mcp/groshi-mcp.js` — лише stdio-протокол, `mcp/tools.js` — 12
-інструментів) — сервер лише для читання даних апки, без мережевого коду й без
-коду запису. `mcp/mononorm.js` — копія `desktop/dist/mononorm.js` (джерело);
+інструментів читання) — без мережевого коду. Запис (`mcp/write.js`: кошториси,
+рахунки, оплачено) — лише з `GROSHI_WRITE=1` і ніколи з `GROSHI_PSEUDO=1`:
+сервер кладе команду в `<тека даних>/inbox/`, а застосовує її апка
+(`src-tauri/src/inbox.rs` → подія `inbox` → `INBOX_OPS` у `build_desktop.py`),
+бо в `state.json` повз вебвʼю писати не можна. Порадник прапорець не отримує
+ніколи (§10н `docs/РОЗРОБКА.md`). `mcp/mononorm.js` — копія `desktop/dist/mononorm.js` (джерело);
 змінюючи одну, синхронізувати другу — рівність сторожить
 `tests/test_mononorm_sync.py`. `mcp/pseudo.js` — знеособлювач для «Порадника»
 (джерело), `desktop/dist/pseudo.js` — його копія для вебвʼю; рівність сторожить

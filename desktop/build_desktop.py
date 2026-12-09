@@ -1019,6 +1019,208 @@ function toastMono(m){
 }
 monoWire();
 balRender();
+
+/* ═══════════════════════ КОМАНДИ CLAUDE (inbox/) ═══════════════════════
+   MCP-сервер із GROSHI_WRITE=1 кладе команду файлом у <тека даних>/inbox/,
+   Rust забирає її й шле сюди подією (src-tauri/src/inbox.rs). Застосовуємо
+   тут, бо лише вебвʼю тримає PROJ/INVCLOG у памʼяті: запис повз нього
+   затерся б наступним pjSave(). Усе, що прийшло, — неперевірене введення:
+   числа в межах, дати справжні, рядки обрізані, проєкт і рахунок мусять
+   існувати. Застосовуємо без питань (людина хоче, щоб Claude робив сам,
+   зокрема з телефона), але видно: тост, сповіщення при схованому вікні й
+   запис «Claude: …» у журналі проєкту. Повтор того самого id (апка впала
+   між застосуванням і відповіддю) пропускаємо — памʼять у inboxDone. */
+const INBOX_BY = 'Claude';
+const inboxFail = m => { throw new Error(m); };
+function inboxStr(v, name, max, need){
+  if(v === undefined || v === null || v === ''){ if(need) inboxFail(`Потрібне поле «${name}»`); return ''; }
+  if(typeof v !== 'string') inboxFail(`«${name}» має бути текстом`);
+  const s = v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if(need && !s) inboxFail(`Потрібне поле «${name}»`);
+  if(s.length > max) inboxFail(`«${name}» задовге (більше ${max} символів)`);
+  return s;
+}
+function inboxNum(v, name, max, dflt){
+  if(v === undefined || v === null || v === '') return dflt;
+  const n = typeof v === 'number' ? v : NaN;
+  if(!Number.isFinite(n) || n < 0 || n > max) inboxFail(`«${name}» має бути числом від 0 до ${max}`);
+  return Math.round(n * 100) / 100;
+}
+function inboxDate(v, name){
+  if(v === undefined || v === null || v === '') return todayISO();
+  if(typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)
+     || new Date(v + 'T12:00:00Z').toISOString().slice(0,10) !== v) inboxFail(`«${name}» — дата у форматі РРРР-ММ-ДД`);
+  return v;
+}
+function inboxProject(ref){
+  const s = inboxStr(ref, 'project', 200, true);
+  const byId = PROJ.find(p=>p.id === s);
+  if(byId) return byId;
+  const hits = PROJ.filter(p=>String(p.name).toLowerCase() === s.toLowerCase());
+  if(hits.length === 1) return hits[0];
+  if(hits.length > 1) inboxFail(`Назва «${s}» неоднозначна: ${hits.map(p=>`${p.id} (${p.client})`).join(', ')}. Вкажи id.`);
+  inboxFail(`Проєкту «${s}» немає. Список — інструмент estimates.`);
+}
+function inboxRows(rows, p){
+  if(rows === undefined) return [];
+  if(!Array.isArray(rows)) inboxFail('rows має бути списком');
+  if(rows.length > 100) inboxFail('Не більше 100 рядків за раз');
+  const types = PJ_TYPES.length ? PJ_TYPES : PJ_TYPES_BASE;
+  return rows.map((x, i)=>{
+    if(!x || typeof x !== 'object') inboxFail(`Рядок ${i+1}: має бути обʼєктом`);
+    const want = x.type === undefined ? 'Other' : inboxStr(x.type, `рядок ${i+1}: type`, 60, true);
+    const ty = types.find(t=>t.k.toLowerCase() === want.toLowerCase() || String(t.n).toLowerCase() === want.toLowerCase());
+    if(!ty) inboxFail(`Рядок ${i+1}: невідомий тип «${want}». Є: ${types.map(t=>t.k).join(', ')}`);
+    const unit = x.unit === undefined ? 'd' : x.unit;
+    if(unit !== 'd' && unit !== 'u') inboxFail(`Рядок ${i+1}: unit — d або u`);
+    const r = { id:'r' + Date.now() + '_' + i, task: inboxStr(x.task, `рядок ${i+1}: task`, 120, true), type: ty.k,
+      rate: inboxNum(x.rate, `рядок ${i+1}: rate`, 100000, +p.rate || 0),
+      days: inboxNum(x.days, `рядок ${i+1}: days`, 3650, 0),
+      ot:   unit === 'u' ? 0 : inboxNum(x.ot, `рядок ${i+1}: ot`, 3650, 0),
+      ind:  inboxNum(x.ind, `рядок ${i+1}: ind`, 10000000, 0),
+      note: inboxStr(x.note, `рядок ${i+1}: note`, 300, false) };
+    if(unit === 'u') r.unit = 'u';
+    return r;
+  });
+}
+/* fmt0_/fmt2_, а не fmt/fmt2: режим скріншоту маскує суми, а Claude потрібні цифри. */
+const inboxTot = p => `$${fmt0_(Math.round(pjSum(p, pjUSD)))} чисті / $${fmt0_(Math.round(pjSum(p, pjTax)))} з податком`;
+function inboxRedraw(){
+  try{ renderProjects(); }catch(e){}
+  try{ if(typeof renderInvcLog === 'function') renderInvcLog(); }catch(e){}
+}
+
+const INBOX_OPS = {
+  estimate_create(a){
+    const client = inboxStr(a.client, 'client', 120, true);
+    const name = inboxStr(a.name, 'name', 120, true);
+    /* Ставку, податок і курс без явних значень беремо з останнього проєкту
+       цього клієнта: так робить і кнопка «+ Проєкт» (від поточного). */
+    const base = [...PROJ].reverse().find(p=>p.client === client) || pjCur() || {};
+    const n = { id:'p' + Date.now(), client, name, status:'active',
+      rate: inboxNum(a.rate, 'rate', 100000, +base.rate || 300),
+      tax:  inboxNum(a.tax, 'tax', 100, base.tax === undefined ? 6 : +base.tax),
+      usd:  inboxNum(a.usd, 'usd', 10000, +base.usd || 45), rows: [] };
+    n.rows = inboxRows(a.rows, n);
+    PROJ.push(n); PJ_FOLD.delete(client);
+    pjLog(n, `${INBOX_BY}: проєкт створено`, true);
+    pjSave();
+    return `Кошторис «${name}» для ${client} створено (id ${n.id}): ${n.rows.length} рядк., ${inboxTot(n)}.`;
+  },
+  estimate_add_rows(a){
+    const p = inboxProject(a.project);
+    const rows = inboxRows(a.rows, p);
+    if(!rows.length) inboxFail('Немає рядків для додавання');
+    p.rows.push(...rows);
+    pjLog(p, `${INBOX_BY}: додано ${rows.length} рядк. (${rows.map(r=>r.task).join(', ')})`, true);
+    pjSave();
+    return `До «${p.name}» додано ${rows.length} рядк. Тепер: ${inboxTot(p)}.`;
+  },
+  /* Переробка прорахунку: «прибрати три рядки, поставити чотири». Додавати
+     вміли й раніше, а прибирати — ні, і Claude лишалось лише керувати
+     екраном. Старі рядки повністю йдуть у журнал проєкту: відновити можна
+     звідти, зникнення без сліду немає. */
+  estimate_set_rows(a){
+    const p = inboxProject(a.project);
+    const rows = inboxRows(a.rows, p);
+    if(!rows.length) inboxFail('Потрібен хоча б один рядок; очистити кошторис повністю можна лише руками в апці');
+    const was = p.rows.map(r => `${r.task} [${r.type}] ${pjQty(r)} ${r.unit === 'u' ? 'од.' : 'дн.'} × $${+r.rate||0}`
+      + `${+r.ot && r.unit !== 'u' ? ` (з них ОТ ${+r.ot})` : ''}${+r.ind ? ` + $${+r.ind}` : ''}${r.note ? ` · ${r.note}` : ''}`);
+    const before = inboxTot(p);
+    p.rows = rows;
+    pjLog(p, `${INBOX_BY}: рядки замінено (${rows.length}). Було${was.length ? ': ' + was.join('; ') : ' порожньо'} — ${before}`, true);
+    pjSave();
+    const live = INVCLOG.filter(x => x.pj === p.id && invcLive(x));
+    return `У «${p.name}» тепер ${rows.length} рядк.: ${inboxTot(p)} (було ${before}). Старі рядки — у журналі проєкту.`
+      + (live.length ? ` Увага: виставлений рахунок ${live.map(x=>x.no).join(', ')} лишився на стару суму — за потреби виставити новий з replace_unpaid: true.` : '');
+  },
+  project_status(a){
+    const p = inboxProject(a.project);
+    if(!PJ_ST[a.status]) inboxFail('status — active, done або paid');
+    const date = a.status === 'paid' ? inboxDate(a.date, 'date') : null;
+    p.status = a.status;
+    if(date) p.paidAt = date; else delete p.paidAt;
+    pjLog(p, `${INBOX_BY}: стан — ${PJ_ST[a.status].n}${date ? ' ' + date : ''}`, true);
+    pjSave();
+    return `«${p.name}»: ${PJ_ST[a.status].n}${date ? ' ' + date : ''}.`;
+  },
+  invoice_create(a){
+    const p = inboxProject(a.project);
+    if(!p.rows.length) inboxFail('У кошторисі немає рядків — нема з чого зібрати рахунок');
+    const c = CLIENTS[p.client];
+    if(!c || !c.name) inboxFail(`Немає реквізитів клієнта «${p.client}». Перший рахунок цьому клієнту створіть в апці — далі реквізити підставлятимуться самі.`);
+    if(!BIZPROF.length) inboxFail('Не заповнені мої реквізити (профіль ФОП) в апці');
+    const prof = a.profile === undefined ? store.get('bizCur', BIZPROF[0].label) : inboxStr(a.profile, 'profile', 120, true);
+    if(!BIZPROF.some(b=>b.label === prof) && a.profile !== undefined)
+      inboxFail(`Немає профілю «${prof}». Є: ${BIZPROF.map(b=>b.label).join(', ')}`);
+    const ccy = a.ccy === undefined ? (c.ccy || 'USD') : a.ccy;
+    if(!['USD','EUR','UAH'].includes(ccy)) inboxFail('ccy — USD, EUR або UAH');
+    const FMTS = ['Інвойс-акт, двомовний','Інвойс, двомовний','Інвойс-акт, англійською','Інвойс, англійською','Інвойс-акт, українською','Інвойс, українською'];
+    const fmtv = a.format === undefined ? (c.fmt || FMTS[0]) : FMTS.find(f=>f.toLowerCase() === String(a.format).toLowerCase());
+    if(!fmtv) inboxFail(`format — один з: ${FMTS.join('; ')}`);
+    if(a.prices !== undefined && a.prices !== 'net' && a.prices !== 'with_tax') inboxFail('prices — net або with_tax');
+    const prior = INVCLOG.filter(x => x.pj === p.id && invcLive(x));
+    if(prior.length && typeof a.replace_unpaid !== 'boolean')
+      inboxFail(`По проєкту вже є неоплачений рахунок (${prior.map(x=>`${x.no} на ${x.total} ${x.ccy}`).join('; ')}). Вкажи replace_unpaid: true (це правка старого) або false (окремий платіж).`);
+    const r = { no: invcNo(), date: inboxDate(a.date, 'date'),
+      prof: BIZPROF.some(b=>b.label === prof) ? prof : BIZPROF[0].label,
+      cname: c.name, creg: c.reg || '', caddr: c.addr || '', agr: c.agr || '', agrd: c.agrd || '',
+      ccy, fmt: fmtv,
+      wtax: a.prices === 'with_tax' ? `З податком (+${p.tax||0}%)` : 'Чисті (без податку)' };
+    const out = invoiceCreate(p, r, a.replace_unpaid ? prior : [], INBOX_BY);
+    const msg = `Рахунок ${out.inv.no} від ${r.date} на ${fmt2_(out.total)} ${ccy} для ${c.name} («${p.name}») виставлено; проєкт чекає оплати.`
+      + (prior.length ? (a.replace_unpaid ? ` Замінено: ${prior.map(x=>x.no).join(', ')}.` : ' Попередні рахунки теж чекають оплати.') : '');
+    /* Чекаємо файл: на macOS PDF ще немає, і замість нього ляже .html —
+       Claude має назвати справжній файл, а не обіцяти PDF. */
+    return Promise.resolve(out.saved).then(path => msg + (path
+      ? ` Файл на компʼютері: ${path}`
+      : ' Файл рахунку зберегти не вдалося — рахунок у журналі є, файл можна зібрати з апки.'));
+  },
+  invoice_paid(a){
+    const no = inboxStr(a.invoice, 'invoice', 40, true);
+    const inv = INVCLOG.find(x=>String(x.no).toLowerCase() === no.toLowerCase());
+    if(!inv) inboxFail(`Рахунку ${no} в журналі немає`);
+    if(typeof a.paid !== 'boolean') inboxFail('paid — true або false');
+    if(a.paid){ inv.paid = { date: inboxDate(a.date, 'date'), auto:false }; invcSyncStatus(inv, 'paid'); }
+    else { inv.paid = null; invcSyncStatus(inv); }
+    const p = invcProjOf(inv);
+    if(p) pjLog(p, `${INBOX_BY}: ${inv.no} ${a.paid ? 'оплачено ' + inv.paid.date : '— оплату знято'}`, true);
+    store.set('invcLog', INVCLOG); pjSave();
+    return `${inv.no} (${inv.client}, ${inv.total} ${inv.ccy}): ${a.paid ? 'оплачено ' + inv.paid.date : 'позначку оплати знято'}`
+      + (p ? `; проєкт «${p.name}» — ${pjSt(p).n}.` : '.');
+  },
+};
+
+async function inboxRun(list){
+  const done = store.get('inboxDone', []);
+  for(const item of Array.isArray(list) ? list : []){
+    const id = item && item.id, cmd = item && item.cmd;
+    if(typeof id !== 'string') continue;
+    let res;
+    if(done.includes(id)) res = { ok:true, msg:'Уже застосовано раніше' };
+    else try{
+      if(!cmd || cmd.v !== 1 || !Object.prototype.hasOwnProperty.call(INBOX_OPS, cmd.op))
+        inboxFail(`Невідома команда «${cmd && cmd.op}»`);
+      const args = cmd.args && typeof cmd.args === 'object' && !Array.isArray(cmd.args) ? cmd.args : {};
+      res = { ok:true, msg: await INBOX_OPS[cmd.op](args) };
+      done.push(id); if(done.length > 200) done.splice(0, done.length - 200);
+      store.set('inboxDone', done);
+    }catch(e){ res = { ok:false, msg: String(e && e.message || e) }; }
+    /* Окремо від застосування: збій тосту чи сповіщення після вже зробленої
+       зміни дав би Claude «не застосовано» — і він повторив би, задвоївши. */
+    if(res.ok) try{
+      appToast(`${INBOX_BY}: ${res.msg}`);
+      if(document.hidden) D.notify('Гроші · ' + INBOX_BY, res.msg);
+    }catch(e){}
+    try{ await D.inboxResult(id, res); }catch(e){}
+  }
+  inboxRedraw();
+}
+/* Пакети — строго по черзі: invoice_create чекає збереження файла, а Rust
+   шле нову подію кожні 2 с. Паралельні inboxRun читали б старий inboxDone
+   і перетирали один одного — захист від повтору id зникав би. */
+let INBOX_Q = Promise.resolve();
+if(D.onInbox){ D.onInbox(list=>{ INBOX_Q = INBOX_Q.then(()=>inboxRun(list)).catch(()=>{}); }); D.inboxReady(); }
 /* Баланси живуть на Огляді — перемальовуємо їх щоразу, коли туди заходять. */
 (function(){ const g = window.go;
   window.go = function(tab){ g(tab); if(tab === 'overview') balRender(); }; })();

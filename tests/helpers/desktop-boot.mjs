@@ -166,6 +166,16 @@ export async function openDesktop(browser, {width, height = 900, theme = 'dark',
       if (['ibkr_has', 'binance_has'].includes(command)) return true;
       if (['data_dir', 'data_default'].includes(command)) return 'synthetic-data';
       if (command === 'app_version') return 'test';
+      // Черга команд Claude: вебвʼю лише каже, що готове; подій inbox проба не шле.
+      if (command === 'inbox_ready') return;
+      // Відповіді на команди Claude — у журнал проби (tests/mcp_write.mjs).
+      if (command === 'inbox_result') { (window.__inboxResults = window.__inboxResults || []).push(args); return; }
+      // __pdfFail — як на macOS, де PDF ще немає: апка кладе .html через save_text.
+      if (command === 'save_pdf') {
+        if (window.__pdfFail) throw 'PDF доступний лише у Windows';
+        (window.__savedPdf = window.__savedPdf || []).push(args.name); return 'synthetic/' + args.name;
+      }
+      if (command === 'save_text') { (window.__savedText = window.__savedText || []).push(args.name); return 'synthetic/' + args.name; }
       if (command === 'update_source') return '';
       // Оновлення: проба задає відповідь через window.__updFixture або помилку через
       // window.__updError (рядок, як віддає Rust); встановлення лише записує аргументи.
@@ -177,7 +187,11 @@ export async function openDesktop(browser, {width, height = 900, theme = 'dark',
       if (command === 'update_install') { window.__updInstalled = args; return; }
       window.__unexpectedCommands.push(command);
       throw Error('Неочікувана команда фікстури: ' + command);
-    }}, event: {listen: async () => () => {}}};
+    }}, event: {listen: async (name, cb) => {
+      // Слухачів запамʼятовуємо, щоб проба могла сама надіслати подію (inbox).
+      (window.__listeners = window.__listeners || {})[name] = cb;
+      return () => {};
+    }}};
   }, boot);
   await ctx.route('**/*', route => {
     const url = new URL(route.request().url());
