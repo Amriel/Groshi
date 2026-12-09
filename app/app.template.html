@@ -7301,14 +7301,17 @@ function invoiceSave(no, html){
   const hint = (t, ms)=>{ const m = el('pjMsg'); if(!m) return;
     m.hidden = false; m.textContent = t; setTimeout(()=>{ m.hidden = true; }, ms || 12000); };
   const asHtml = why=>{
-    download(`${no}.html`, html, 'text/html;charset=utf-8');
+    const saved = download(`${no}.html`, html, 'text/html;charset=utf-8');
     hint((why ? `PDF не вийшов (${why}). ` : '') + ((D && D.tauri)
       ? `${no}.html ліг у «Завантаження» — відкрийте його і ${modKey()}P → «Зберегти як PDF».`
       : `${no}.html збережено — відкрийте його і ${modKey()}P → «Зберегти як PDF».`));
+    return Promise.resolve(saved || null);
   };
-  if(!(D && D.tauri && D.savePdf)){ asHtml(); return; }
-  D.savePdf(`${no}.pdf`, html)
-    .then(path=>{ appToast(`Збережено: ${path}`); hint(`${no}.pdf ліг у «Завантаження».`, 8000); })
+  /* Promise зі шляхом файла (null — не збережено); кнопці він не потрібен,
+     команді Claude — так (інакше відповідь обіцяла б PDF, якого на macOS нема). */
+  if(!(D && D.tauri && D.savePdf)) return asHtml();
+  return D.savePdf(`${no}.pdf`, html)
+    .then(path=>{ appToast(`Збережено: ${path}`); hint(`${no}.pdf ліг у «Завантаження».`, 8000); return path; })
     .catch(e=>asHtml(String(e)));
 }
 
@@ -7354,6 +7357,18 @@ async function invoiceFlow(p){
     if(!ans) return;
     replace = ans === 'replace';
   }
+  try{ invoiceCreate(p, r, replace ? prior : []); }
+  catch(e){ pjToast(String(e && e.message || e)); }
+}
+
+/* Ядро рахунку — спільне для кнопки (invoiceFlow) і команди Claude з inbox/:
+   один шлях для номера, реквізитів, PDF, журналу й стану проєкту. r — те
+   саме, що повертає форма; replaceOf — живі рахунки, які новий замінює.
+   Помилку кидаємо ДО будь-яких змін: раніше відсутній курс ₴ виявлявся вже
+   після того, як номер зайнято, а реквізити клієнта перезаписано. */
+function invoiceCreate(p, r, replaceOf, by){
+  if(r.ccy === 'UAH' && !(+p.usd)) throw new Error('У прорахунку не заданий курс ₴ — грн порахувати нема як.');
+  if(!BIZPROF.length) throw new Error('Не заповнені мої реквізити (профіль ФОП) — без них рахунок не зібрати.');
   const biz = BIZPROF.find(b=>b.label===r.prof) || BIZPROF[0];
   store.set('bizCur', biz.label);
   if(p.client !== PJ_NOCLIENT){
@@ -7364,16 +7379,13 @@ async function invoiceFlow(p){
   const lang = r.fmt.includes('українськ') ? 'ua' : r.fmt.includes('двомов') ? 'both' : 'en';
   /* коефіцієнт ціни: податок усередину і/або гривня за курсом прорахунку */
   let k = r.wtax.includes('З податком') ? 1 + (+p.tax||0)/100 : 1;
-  if(r.ccy === 'UAH'){
-    if(!(+p.usd)){ pjToast('У прорахунку не заданий курс ₴ — грн порахувати нема як.'); return; }
-    k *= +p.usd;
-  }
+  if(r.ccy === 'UAH') k *= +p.usd;
   const html = invoiceHtml(p, { ...r, biz, lang, k, act: r.fmt.includes('акт') });
-  invoiceSave(r.no, html);
+  const saved = invoiceSave(r.no, html);
   const tot = invcRows(p, (a)=>a, k).reduce((s,x)=>s+x.amount,0);
-  pjLog(p, `Рахунок ${r.no} на ${fmt(Math.round(tot))} ${r.ccy}${k!==1?` (k=${k.toFixed(2)})`:''}`, true);
+  pjLog(p, `${by ? by + ': ' : ''}Рахунок ${r.no} на ${fmt(Math.round(tot))} ${r.ccy}${k!==1?` (k=${k.toFixed(2)})`:''}`, true);
   /* журнал виставлених: з нього апка сама бачитиме, чи прийшла оплата */
-  if(replace) for(const o of prior) o.void = { date: todayISO(), by: r.no };
+  for(const o of replaceOf || []) o.void = { date: todayISO(), by: r.no };
   INVCLOG = INVCLOG.filter(x=>x.no!==r.no);
   INVCLOG.unshift({ no:r.no, pj:p.id, date:r.date, client:r.cname, total: Math.round(tot*100)/100,
                     ccy:r.ccy, paid:null, lang, biz: biz && biz.label || '' });
@@ -7383,6 +7395,7 @@ async function invoiceFlow(p){
   if(invcSyncStatus(INVCLOG[0])){ const st = el('pjStatus'); if(st) st.value = p.status; }
   pjSave();
   bizUi();
+  return { inv: INVCLOG[0], total: Math.round(tot*100)/100, saved };
 }
 
 /* ── виставлені рахунки: звірка з банківськими зарахуваннями ──
@@ -11484,11 +11497,12 @@ el('reset').onclick = ()=>{ store.del('rules'); store.del('budgets'); store.del(
    відкриття лишається свідомою дією користувача. */
 function download(name, text, type){
   const D = window.__DESK__;
+  /* Повертає шлях (або null при збої): команда Claude з inbox/ має сказати,
+     куди ліг рахунок, а не обіцяти файл, якого може не бути. */
   if(D && D.tauri && D.saveText){
-    D.saveText(name, text)
-      .then(p=>appToast(`Збережено: ${p}`))
-      .catch(e=>appToast('Не вдалося зберегти: ' + e));
-    return;
+    return D.saveText(name, text)
+      .then(p=>{ appToast(`Збережено: ${p}`); return p; })
+      .catch(e=>{ appToast('Не вдалося зберегти: ' + e); return null; });
   }
   const b = new Blob([text],{type}); const u = URL.createObjectURL(b);
   const a = document.createElement('a'); a.href=u; a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(u),1000);

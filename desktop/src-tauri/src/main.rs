@@ -8,6 +8,7 @@ mod advisor_local;
 mod advisor_mcp;
 mod binance;
 mod ibkr;
+mod inbox;
 mod mono;
 mod nbu;
 mod pdf;
@@ -42,6 +43,9 @@ struct App {
     busy: Arc<Mutex<bool>>, // синхронізація одна за раз: ліміт банку спільний
     stop: Arc<std::sync::atomic::AtomicBool>, // «Зупинити» під час довгої історії
     adv: advisor::Advisor, // Порадник: один процес claude за раз
+    /* Команди Claude з inbox/ забираємо, лише коли вебвʼю сказало, що готове їх
+       застосувати: забрана й не застосована команда лежала б «.taken» до перезапуску. */
+    inbox_ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn now() -> i64 {
@@ -566,6 +570,35 @@ fn inv_raw(app: State<App>) -> Value {
         "ibkr": if ib.is_object() { ib } else { Value::Null },
         "binance": if bn.is_object() { bn } else { Value::Null },
     })
+}
+
+// ─────────────────────────────── черга команд Claude (inbox.rs)
+
+#[tauri::command]
+fn inbox_ready(app: State<App>) {
+    app.inbox_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn inbox_result(app: State<App>, id: String, result: Value) -> Result<(), String> {
+    inbox::finish(&app.st.dir, &id, &result)
+}
+
+/// Раз на 2 с дивимось у inbox/. Rust, а не таймер у JS: після входу апка
+/// сидить у треї зі схованим вікном, і таймери вебвʼю там можуть спати,
+/// а подію вебвʼю отримує (на цьому ж тримається «auto-synced»).
+fn inbox_watch(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        { let st = app.state::<App>(); inbox::requeue(&st.st.dir); }
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let st = app.state::<App>();
+            if !st.inbox_ready.load(std::sync::atomic::Ordering::Relaxed) { continue; }
+            let cmds = inbox::take(&st.st.dir);
+            drop(st);
+            if !cmds.is_empty() { let _ = app.emit("inbox", &cmds); }
+        }
+    });
 }
 
 // ─────────────────────────────── дані
@@ -1309,7 +1342,8 @@ fn main() {
             }
             app.manage(App { st: st.clone(), base: base.clone(), grants: Mutex::new(grants), busy: Arc::new(Mutex::new(false)),
                              stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                             adv: advisor::Advisor::default() });
+                             adv: advisor::Advisor::default(),
+                             inbox_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
 
             // Трей: апка живе далі після закриття вікна, інакше нагадування
             // про підписки не мають шансу спрацювати.
@@ -1356,6 +1390,7 @@ fn main() {
             // Запуск за розкладом Windows додає --tray: тоді вікно не
             // показуємо, апка просто сидить у треї й оновлює дані.
             auto_sync(app.handle().clone());
+            inbox_watch(app.handle().clone());
 
             if std::env::args().any(|a| a == "--tray") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -1383,6 +1418,8 @@ fn main() {
             legacy_all,
             legacy_import,
             data_dir,
+            inbox_ready,
+            inbox_result,
             advisor::advisor_cc_probe,
             advisor::advisor_cc_ask,
             advisor::advisor_cc_auth,

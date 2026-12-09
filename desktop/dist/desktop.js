@@ -148,6 +148,11 @@
     onAutoSync: fn => { if (T && T.event) T.event.listen('auto-synced', e => fn(e.payload)); },
     onAutoIbkr: fn => { if (T && T.event) T.event.listen('auto-ibkr', e => fn(e.payload)); },
     onTraySync: fn => { if (T && T.event) T.event.listen('tray-sync', () => fn()); },
+    /* Черга команд Claude (src-tauri/src/inbox.rs): Rust забирає файли з
+       inbox/ і шле їх подією; відповідь іде назад через inbox_result. */
+    onInbox: fn => { if (T && T.event) T.event.listen('inbox', e => fn(e.payload)); },
+    inboxReady: () => inv ? inv('inbox_ready').catch(() => {}) : null,
+    inboxResult: (id, result) => inv ? inv('inbox_result', { id, result }) : Promise.reject('лише в застосунку'),
 
     /* Плагіни звертаємось напряму через IPC, а не через їхні npm-обгортки.
        withGlobalTauri вкладає у сторінку лише ядро API; пакунки плагінів

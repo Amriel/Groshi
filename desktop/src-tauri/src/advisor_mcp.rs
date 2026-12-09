@@ -27,21 +27,34 @@ pub struct Mcp {
     next_id: u64,
 }
 
+/// Команда запуску MCP для Порадника — окремо, щоб тест бачив середовище.
+fn command(node: &Path, script: &Path, data_dir: &Path, pseudo: bool) -> Command {
+    let mut c = Command::new(node);
+    c.arg(script)
+        .env("GROSHI_DIR", data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // stderr не читаємо: заповнений канал заблокував би node.
+        .stderr(Stdio::null());
+    // Явно в обох напрямках: успадковане з середовища GROSHI_PSEUDO не має вмикати режим саме.
+    if pseudo { c.env("GROSHI_PSEUDO", "1"); } else { c.env_remove("GROSHI_PSEUDO"); }
+    // Запис (GROSHI_WRITE=1) — лише для Claude власника. Модель Порадника читає
+    // неперевірений текст операцій, тож успадкований прапорець прибираємо завжди.
+    c.env_remove("GROSHI_WRITE");
+    c
+}
+
 impl Mcp {
     pub fn start(node: &Path, script: &Path, data_dir: &Path, pseudo: bool) -> Result<Mcp, String> {
-        let mut c = Command::new(node);
-        c.arg(script)
-            .env("GROSHI_DIR", data_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // stderr не читаємо: заповнений канал заблокував би node.
-            .stderr(Stdio::null());
-        // Явно в обох напрямках: успадковане з середовища GROSHI_PSEUDO не має вмикати режим саме.
-        if pseudo { c.env("GROSHI_PSEUDO", "1"); } else { c.env_remove("GROSHI_PSEUDO"); }
+        let mut c = command(node, script, data_dir, pseudo);
         no_window(&mut c);
         // Власна група: `kill_tree` (Drop) на unix прибиває групу, а не лише node. PATH той самий, що шукав node.
         with_search_path(&mut c);
         own_group(&mut c);
+        Mcp::spawn(c)
+    }
+
+    fn spawn(mut c: Command) -> Result<Mcp, String> {
         let mut child = c.spawn().map_err(|e| format!("Не вдалося запустити MCP: {e}"))?;
         let stdin = child.stdin.take().ok_or("MCP: немає stdin")?;
         let stdout = child.stdout.take().ok_or("MCP: немає stdout")?;
@@ -131,6 +144,15 @@ impl Drop for Mcp {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn advisor_mcp_never_gets_write_flag() {
+        for pseudo in [true, false] {
+            let c = command(Path::new("node"), Path::new("x.js"), Path::new("/d"), pseudo);
+            let w = c.get_envs().find(|(k, _)| *k == "GROSHI_WRITE");
+            assert_eq!(w, Some((std::ffi::OsStr::new("GROSHI_WRITE"), None)), "GROSHI_WRITE має бути знятий");
+        }
+    }
 
     /// (node, скрипт, порожня тека даних) або None, якщо node немає.
     fn setup(tag: &str) -> Option<(PathBuf, PathBuf, PathBuf)> {

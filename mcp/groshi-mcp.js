@@ -42,7 +42,13 @@ function scrubPaths(text) {
    Без SDK: обмін — рядки JSON у stdin/stdout. Так сервер запускається
    голим `node groshi-mcp.js` на будь-якій машині з Node 18+, без npm
    install і без ризику, що оновлення пакета щось зламає. */
-const TOOLS = Object.entries(T).map(([name, t]) => ({
+/* Запис — лише з GROSHI_WRITE=1 і ніколи разом із режимом «Порадник»
+   (GROSHI_PSEUDO=1): там модель читає неперевірений текст із банку, і
+   операція з дивною назвою не має змогти виставити рахунок. Пояснення
+   й сама черга — у write.js. */
+const WRITE = process.env.GROSHI_WRITE === '1' && process.env.GROSHI_PSEUDO !== '1';
+const ALL = WRITE ? Object.assign({}, T, require('./write.js').W) : T;
+const TOOLS = Object.entries(ALL).map(([name, t]) => ({
   name, description: t.desc, inputSchema: t.schema
 }));
 
@@ -62,12 +68,18 @@ function handle(req) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const t = T[name];
+    const t = ALL[name];
     if (!t) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Немає такого інструмента: ' + name } });
     try {
       let args = (params && params.arguments) || {};
       if (process.env.GROSHI_PSEUDO === '1') args = pseudo.revealArgs(args, pseudoDict());
-      let text = String(t.run(args));
+      const out = t.run(args);
+      /* Інструменти запису чекають відповіді апки — повертають Promise. */
+      if (out && typeof out.then === 'function') {
+        return out.then(text => send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(text) }] } }),
+          e => send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Не застосовано: ' + (e && e.message || e) }], isError: true } }));
+      }
+      let text = String(out);
       /* Збій знеособлення йде в catch нижче: краще помилка, ніж відповідь із справжніми іменами. */
       if (process.env.GROSHI_PSEUDO === '1') text = scrubPaths(pseudo.hide(text, pseudoDict()));
       return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: String(text) }] } });

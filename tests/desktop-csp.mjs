@@ -44,6 +44,7 @@ try{
         if(['token_has','ibkr_has','binance_has','plugin:autostart|is_enabled'].includes(command))return false;
         if(['data_dir','data_default'].includes(command))return 'synthetic-data';
         if(command==='app_version')return 'test';
+        if(command==='inbox_ready')return;
         if(command==='update_source')return '';
         window.__unexpectedCommands.push(command);throw Error('Неочікувана команда тесту: '+command);
       }},event:{listen:async()=>()=>{}}};
