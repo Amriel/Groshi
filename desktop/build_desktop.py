@@ -1116,6 +1116,24 @@ const INBOX_OPS = {
     pjSave();
     return `До «${p.name}» додано ${rows.length} рядк. Тепер: ${inboxTot(p)}.`;
   },
+  /* Переробка прорахунку: «прибрати три рядки, поставити чотири». Додавати
+     вміли й раніше, а прибирати — ні, і Claude лишалось лише керувати
+     екраном. Старі рядки повністю йдуть у журнал проєкту: відновити можна
+     звідти, зникнення без сліду немає. */
+  estimate_set_rows(a){
+    const p = inboxProject(a.project);
+    const rows = inboxRows(a.rows, p);
+    if(!rows.length) inboxFail('Потрібен хоча б один рядок; очистити кошторис повністю можна лише руками в апці');
+    const was = p.rows.map(r => `${r.task} [${r.type}] ${pjQty(r)} ${r.unit === 'u' ? 'од.' : 'дн.'} × $${+r.rate||0}`
+      + `${+r.ot && r.unit !== 'u' ? ` (з них ОТ ${+r.ot})` : ''}${+r.ind ? ` + $${+r.ind}` : ''}${r.note ? ` · ${r.note}` : ''}`);
+    const before = inboxTot(p);
+    p.rows = rows;
+    pjLog(p, `${INBOX_BY}: рядки замінено (${rows.length}). Було${was.length ? ': ' + was.join('; ') : ' порожньо'} — ${before}`, true);
+    pjSave();
+    const live = INVCLOG.filter(x => x.pj === p.id && invcLive(x));
+    return `У «${p.name}» тепер ${rows.length} рядк.: ${inboxTot(p)} (було ${before}). Старі рядки — у журналі проєкту.`
+      + (live.length ? ` Увага: виставлений рахунок ${live.map(x=>x.no).join(', ')} лишився на стару суму — за потреби виставити новий з replace_unpaid: true.` : '');
+  },
   project_status(a){
     const p = inboxProject(a.project);
     if(!PJ_ST[a.status]) inboxFail('status — active, done або paid');

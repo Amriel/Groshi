@@ -83,8 +83,9 @@ node "C:\Groshi\groshi-mcp\selftest.js"
 У Claude Code: `claude mcp add --scope user -e GROSHI_WRITE=1 groshi -- node …/groshi-mcp.js`.
 
 З'являться інструменти `estimates` (кошториси з id, рядками й рахунками),
-`estimate_create`, `estimate_add_rows`, `project_status`, `invoice_create`,
-`invoice_paid`. Як це працює:
+`estimate_create`, `estimate_add_rows`, `estimate_set_rows` (переробити
+прорахунок: замінити всі рядки; старі лягають у журнал проєкту),
+`project_status`, `invoice_create`, `invoice_paid`. Як це працює:
 
 - сервер кладе команду файлом у `<тека даних>/inbox/` і чекає до 12 с;
 - апка (вона може бути в треї) забирає команду, перевіряє й застосовує її

@@ -164,6 +164,12 @@ W.estimate_add_rows = {
   run: a => submit('estimate_add_rows', a)
 };
 
+W.estimate_set_rows = {
+  desc: 'Замінити ВСІ рядки кошторису новим списком (переробити прорахунок: прибрати старі рядки, змінити дні чи ставки). Старі рядки записуються в журнал проєкту, тож їх можна відновити. Спершу подивись поточні рядки через estimates і покажи людині, що зміниться.',
+  schema: { type: 'object', properties: { project: PROJECT, rows: { type: 'array', items: ROW, minItems: 1 } }, required: ['project', 'rows'] },
+  run: a => submit('estimate_set_rows', a)
+};
+
 W.project_status = {
   desc: 'Змінити стан проєкту без рахунку: active — в роботі, done — здано й чекає оплати, paid — оплачено (з датою). Якщо по проєкту є рахунок, краще позначати оплату рахунку (invoice_paid) — стан проєкту зміниться сам.',
   schema: {

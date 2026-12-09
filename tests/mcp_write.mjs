@@ -60,7 +60,7 @@ fs.writeFileSync(path.join(art, 'state.json'), JSON.stringify({
   clientsDB: {'Клієнт А': {name: 'A LTD'}},
 }));
 
-const WRITE = ['estimates', 'estimate_create', 'estimate_add_rows', 'project_status', 'invoice_create', 'invoice_paid'];
+const WRITE = ['estimates', 'estimate_create', 'estimate_add_rows', 'estimate_set_rows', 'project_status', 'invoice_create', 'invoice_paid'];
 for (const [env, want] of [[{}, false], [{GROSHI_WRITE: '1'}, true], [{GROSHI_WRITE: '1', GROSHI_PSEUDO: '1'}, false], [{GROSHI_WRITE: 'true'}, false]]) {
   const s = server(env);
   const names = await s.tools();
@@ -163,6 +163,8 @@ try {
     ['estimate_create', {client: 'X'}, /name/],
     ['estimate_add_rows', {project: 'нема', rows: [{task: 'a'}]}, /Проєкту «нема» немає/],
     ['estimate_add_rows', {project: 'Лого', rows: [{task: 'a'}]}, /неоднозначна/],
+    ['estimate_set_rows', {project: 'p1', rows: []}, /хоча б один рядок/],
+    ['estimate_set_rows', {project: 'p1', rows: [{task: 'ok', days: 1}, {task: '', days: 1}]}, /task/],
     ['project_status', {project: 'p1', status: 'deleted'}, /status/],
     ['project_status', {project: 'p1', status: 'paid', date: '2099-02-30'}, /дата/],
     ['invoice_create', {project: 'p2'}, /Немає реквізитів клієнта/],
@@ -231,6 +233,19 @@ try {
   assert.equal(r.ok, true, r.msg);
   st = await page.evaluate(id => [PROJ.find(p => p.id === id).status, INVCLOG[0].paid], pid);
   assert.deepEqual(st, ['done', null]);
+
+  // Переробка прорахунку: усі рядки замінено, старі — у журналі; рахунок на стару суму названо.
+  r = await send('estimate_set_rows', {project: pid, rows: [
+    {task: 'Препродакшн', type: 'Other', days: 1, rate: 440},
+    {task: 'Арт-дирекшн', type: 'Art', days: 5, rate: 440, note: '2 кола правок включено'}]});
+  assert.equal(r.ok, true, r.msg);
+  assert.match(r.msg, /тепер 2 рядк\.: \$2\s640 чисті .*\(було \$6\s510 чисті/, r.msg);
+  assert.match(r.msg, new RegExp(`рахунок ${no2} лишився на стару суму`), 'живий рахунок названо');
+  const after = await page.evaluate(id => PROJ.find(p => p.id === id), pid);
+  assert.deepEqual(after.rows.map(x => [x.task, x.days, x.rate, x.note]),
+    [['Препродакшн', 1, 440, ''], ['Арт-дирекшн', 5, 440, '2 кола правок включено']]);
+  assert.match(after.log.at(-1).txt, /^Claude: рядки замінено \(2\)\. Було: Brand <img[^;]*14 дн\. × \$440; Підписки \[AI Fee\] 0 дн\. × \$400 \+ \$50; Макети \[Other\] 3 од\. × \$100/,
+    'старі рядки повністю в журналі');
 
   // Стан без рахунку.
   r = await send('project_status', {project: 'p2', status: 'paid', date: '2099-04-01'});
