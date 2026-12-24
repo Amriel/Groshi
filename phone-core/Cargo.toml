@@ -1,0 +1,38 @@
+[package]
+name = "phone-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+# Підбирає версії, що збираються на rust-version, а не найновіші.
+resolver = "3"
+
+# Окремий крейт без спільного workspace: спільний забрав би Cargo.lock і
+# профіль збірки десктопа.
+[dependencies]
+blake2 = "0.11"
+# zeroize: шифр тримає власну копію ключа, і без фічі вона лишалась би в пам'яті.
+# Крейт один на `vault` і `snow`, тож затираються й тимчасові шифри, які `snow`
+# створює на кожне повідомлення. Власних копій `snow` 0.10.3 не затирає: PSK,
+# ключі шифрування, ланцюговий ключ і приватний ключ лишаються в нього звичайними
+# масивами, і ця фіча до них не дістає.
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+getrandom = "0.4"
+regex-lite = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_ignored = "0.1"
+# Без float_roundtrip суми після розбору можуть відрізнятись в останньому знаку.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Лише те, що входить у Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s: AES, SHA-2 і
+# решта типових алгоритмів були б зайвим кодом, який приймає чужі байти.
+snow = { version = "0.10.3", default-features = false, features = [
+    "std",
+    "use-blake2",
+    "use-chacha20poly1305",
+    "use-curve25519",
+    "use-getrandom",
+] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+qrcode = { version = "0.15", default-features = false }

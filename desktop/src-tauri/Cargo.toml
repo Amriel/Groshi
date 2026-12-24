@@ -1,0 +1,73 @@
+[package]
+name = "groshi"
+version = "1.38.2"
+description = "Гроші — облік витрат на даних Monobank"
+authors = ["Oleksandr"]
+edition = "2021"
+# 1.88 вимагає phone-core; нижче значення обіцяло б збірку, якої на macOS не буде.
+rust-version = "1.88"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+# Друга копія (автозапуск --tray + «Відкривати вікна знову» macOS після
+# перезавантаження, або подвійний клік) писала б ті самі JSON паралельно
+# з першою й смикала банк удвічі: останній запис затирав чужі правки.
+tauri-plugin-single-instance = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# rustls, а не native-tls: schannel/openssl під час крос-збірки з Linux
+# тягне за собою нативні бібліотеки, яких у Windows-таргеті тут немає.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["time", "rt-multi-thread", "macros", "net"] }
+
+# Токен банку не лягає у файл: тільки системне сховище ключів —
+# Диспетчер облікових даних Windows / Keychain macOS. Без фічі під платформу
+# keyring v3 мовчки підставляє in-memory mock: токен «зберігся» б лише до
+# перезапуску, тож кожну ОС вмикаємо явно (фічі самі обмежені своїм target-ом).
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
+
+# Підпис запитів Binance (HMAC-SHA256). Тільки читання: апка відмовляється
+# від ключа, у якого є будь-які права, крім Enable Reading.
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+ed25519-dalek = "2.2"
+tempfile = "3"
+percent-encoding = "2"
+
+# Рахунок у PDF: WebView2 PrintToPdf (src/pdf.rs). Версії — ті самі, що
+# вже тягне wry, щоб типи контролера з tauri збігалися з нашими.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows-core = "0.61"
+
+# Доступ з iPhone (src/phone/) є лише на macOS, тож і крейти для нього не тягнемо
+# в інші збірки. qrcode — без типових фіч: картинки малює вебвʼю, сюди потрібна
+# лише матриця.
+[target.'cfg(target_os = "macos")'.dependencies]
+phone-core = { path = "../../phone-core" }
+qrcode = { version = "0.15", default-features = false }
+zeroize = "1"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

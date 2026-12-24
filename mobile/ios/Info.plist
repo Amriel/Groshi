@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDisplayName</key><string>$(GROSHI_NAME)</string>
+<key>GroshiPort</key><string>$(GROSHI_PORT)</string>
+<key>NSCameraUsageDescription</key><string>Щоб прочитати QR-код підключення з екрана Mac</string>
+<key>NSFaceIDUsageDescription</key><string>Щоб лише ви могли відкрити свої гроші</string>
+<key>NSLocalNetworkUsageDescription</key><string>Щоб отримати знімок із вашого Mac у домашній мережі</string>
+</dict></plist>

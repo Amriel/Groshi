@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Гроші",
+  "version": "1.38.2",
+  "identifier": "ua.groshi.desktop",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Гроші",
+        "width": 1360,
+        "height": 900,
+        "minWidth": 380,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true,
+        "decorations": true,
+        "theme": "Dark",
+        "backgroundThrottling": "disabled"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "resources": {
+      "../../mcp/groshi-mcp.js": "mcp/groshi-mcp.js",
+      "../../mcp/tools.js": "mcp/tools.js",
+      "../../mcp/pseudo.js": "mcp/pseudo.js",
+      "../../mcp/mononorm.js": "mcp/mononorm.js"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "publisher": "Oleksandr",
+    "copyright": "",
+    "shortDescription": "Облік витрат на даних Monobank",
+    "longDescription": "Гроші — облік витрат, підписок і кошторисів проєктів. Дані тягнуться напряму з Monobank і лежать на вашому диску.",
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Ukrainian",
+          "English"
+        ],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

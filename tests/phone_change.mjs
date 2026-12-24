@@ -1,0 +1,612 @@
+// Зміни з телефона (десктопна збірка): вебвʼю застосовує команду тими самими
+// функціями, що й кнопки, пише один раз і відповідає рівно раз.
+//
+// Головна вимога — «стан після команди = стан після тієї самої кнопки», тож
+// кожна команда порівнюється з другою апкою, де те саме зроблено руками. Решта:
+// відмови без змін, невдалий запис, повільний state_set, повтор номера,
+// скасування, документ рахунку, чужий текст, Keychain-перемикач.
+// Лише штучні дані; підміни phoneApply/phoneRefuse імітують чергу Rust.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import {openDesktop} from './helpers/desktop-boot.mjs';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const art = path.join(root, '.test-artifacts', 'phone_change');
+fs.rmSync(art, {recursive: true, force: true});
+fs.mkdirSync(art, {recursive: true});
+
+const YEAR = new Date().getFullYear();
+const NO1 = `INV-${YEAR}-001`, NO2 = `INV-${YEAR}-002`, NO3 = `INV-${YEAR}-003`;
+const IBAN = 'UA000000000000000000000000777';
+const SIGN = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+const row = (id, extra = {}) => ({id, task: 'Дизайн', type: 'Art', rate: 300, days: 2, ot: 0, ind: 0, note: 'ескіз', ...extra});
+const seed = () => ({
+  projects: [
+    {id: 'p1700000000001', client: 'Клієнт А', name: 'Лендінг', status: 'active', rate: 400, tax: 6, usd: 41.5,
+      rows: [row('r1700000000001', {keep: 'поле, якого телефон не знає'}), row('r1700000000002', {task: 'Макети', unit: 'u', days: 3, ot: 9})]},
+    {id: 'p1700000000002', client: 'Клієнт Б', name: 'Бренд', status: 'active', rate: 300, tax: 0, usd: 41.5,
+      rows: [row('r1700000000003', {type: 't1700000000009'})]},
+  ],
+  projTypes: [{k: 'Art', n: 'Арт', c: '--s7'}, {k: 't1700000000009', n: 'Озвучка', c: '--s6', own: true}],
+  invcLog: [], invSeq: {}, invcStSync: true,
+  clientsDB: {'Клієнт А': {name: 'A LTD', reg: '12345678', addr: 'Street 1', agr: 'A-1', agrd: '2099-01-01',
+    ccy: 'USD', fmt: 'Інвойс, англійською'}},
+  bizProfiles: [{label: 'ФОП', name: 'Тест Тестович', addr: 'Київ', iban: IBAN, swift: 'X', bank: 'Банк', tax: '0', email: '', phone: ''}],
+  bizSign: SIGN,
+});
+
+/* ── апка й «Rust» ── */
+const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined});
+const apps = [];
+async function open(state = seed(), opts = {}) {
+  const app = await openDesktop(browser, {width: 1400, platform: 'MacIntel', state, ...opts});
+  const {page} = app;
+  await page.evaluate(() => {
+    const D = window.__DESK__, clone = v => v === undefined ? v : JSON.parse(JSON.stringify(v));
+    const ph = window.__ph = {answers: [], order: [], fail: false, slow: 0, during: null, after: null, live: new Set(), disk: null};
+    ph.disk = clone(window.__BOOT__.state);
+    const set = D.stateSet.bind(D);
+    D.stateSet = async (k, v) => {
+      const value = clone(v);
+      ph.order.push('set:' + k);
+      if (ph.slow) await new Promise(r => setTimeout(r, ph.slow));
+      ph.disk[k] = value; ph.order.push('done:' + k);
+      return set(k, clone(value));
+    };
+    /* Як Desk у Rust: команда чекає на одну відповідь, друга відкидається. */
+    const answer = (n, what) => {
+      if (!ph.live.delete(n)) return false;
+      ph.answers.push({n, ...what});
+      return true;
+    };
+    D.phoneApply = async (n, day, set, receipt, doc) => {
+      const got = clone({day, set, receipt, doc: doc ?? null});
+      ph.order.push('apply');
+      await new Promise(r => setTimeout(r, 20));
+      if (ph.during) { const f = ph.during; ph.during = null; f(); }
+      if (ph.fail) { answer(n, {refused: 'not_saved', by: 'rust'}); throw 'Не вдалося записати state.json'; }
+      if (!answer(n, {done: got})) throw 'Команда вже не чекає';
+      Object.assign(ph.disk, got.set);
+      /* Телефон уже має відповідь, а вебвʼю дізнається про запис пізніше. */
+      if (ph.after) { const f = ph.after; ph.after = null; f(); await new Promise(r => setTimeout(r, 150)); }
+    };
+    D.phoneRefuse = async (n, code, why) => {
+      if (!answer(n, {refused: code, why: why ?? null})) throw 'Команда вже не чекає';
+    };
+  });
+  apps.push(app);
+  app.n = 0;
+  return app;
+}
+const hex = i => i.toString(16).padStart(32, '0');
+let ids = 0;
+/* Одна команда: відповідь мусить бути рівно одна. */
+async function send(app, change, id = hex(++ids)) {
+  const n = ++app.n;
+  await app.page.evaluate(([n, id, change]) => {
+    window.__ph.live.add(n);
+    window.__listeners['phone-change']({payload: {n, id, change}});
+  }, [n, id, change]);
+  /* Не `evaluate(() => INBOX_Q)`: Chromium може прибрати обіцянку, на яку чекає
+     лише інспектор, і проба падає, хоч команда завершилась. */
+  await app.page.evaluate(n => { INBOX_Q.then(() => { window.__ph.idle = n; }); }, n);
+  await app.page.waitForFunction(n => window.__ph.idle === n, n);
+  const got = await app.page.evaluate(n => window.__ph.answers.filter(a => a.n === n), n);
+  assert.equal(got.length, 1, `команда ${JSON.stringify(change).slice(0, 80)}: відповідей ${got.length}`);
+  assert.equal(await app.page.evaluate(() => window.__ph.live.size), 0, 'жодна не лишилась без відповіді');
+  return {...got[0], id};
+}
+const ok = async (app, change, id) => {
+  const r = await send(app, change, id);
+  assert.ok(r.done, `відмова ${r.refused} ${r.why}`);
+  return r;
+};
+/* Усе, що команда може змінити, рядком — для «байт у байт». */
+const memory = app => app.page.evaluate(() => JSON.stringify([PROJ, INVCLOG, CLIENTS, INVSEQ, [...PJ_FOLD],
+  store.get('phoneDone', []), store.get('bizCur', null)]));
+/* Лише ключі, які команда може змінити: апка сама дописує сторонні. */
+const disk = app => app.page.evaluate(() => JSON.stringify(Object.fromEntries(
+  ['projects', 'invcLog', 'clientsDB', 'invSeq', 'phoneDone', 'bizCur', 'projFold'].map(k => [k, window.__ph.disk[k]]))));
+async function refused(app, change, code, why) {
+  await app.page.waitForTimeout(500);                  // недописане від попередньої дії
+  const before = [await memory(app), await disk(app)];
+  const r = await send(app, change);
+  assert.equal(r.refused, code, `${JSON.stringify(change).slice(0, 100)} → ${JSON.stringify(r)}`);
+  if (why !== undefined) assert.equal(r.why, why);
+  const after = [await memory(app), await disk(app)];
+  for (const [i, x] of after.entries()) {
+    let at = 0; while (at < x.length && x[at] === before[i][at]) at++;
+    assert.ok(x === before[i], `відмова ${code} змінила ${['памʼять', 'диск'][i]}: …${before[i].slice(at - 80, at + 120)} ↔ …${x.slice(at - 80, at + 120)}`);
+  }
+  return r;
+}
+const mark = (app, id) => app.page.evaluate(id => pjMark(PROJ.find(p => p.id === id)), id);
+const project = (app, id) => app.page.evaluate(id => JSON.parse(JSON.stringify(PROJ.find(p => p.id === id) ?? null)), id);
+const invoices = app => app.page.evaluate(() => JSON.parse(JSON.stringify(INVCLOG)));
+const today = app => app.page.evaluate(() => todayISO());
+
+const P1 = 'p1700000000001', P2 = 'p1700000000002';
+/* Кошторис таким, яким його надсилає телефон. */
+async function draft(app, id, patch = {}) {
+  const p = await project(app, id);
+  return {project_save: {id, mark: await mark(app, id), client: null, name: null, rate: p.rate, tax: p.tax, usd: p.usd,
+    rows: p.rows.map(r => ({id: r.id, task: null, kind: r.type, unit: r.unit === 'u' ? 'u' : 'd', rate: r.rate,
+      days: r.days, ot: r.unit === 'u' ? 0 : r.ot, ind: r.ind, note: null})), ...patch}};
+}
+const newRow = (extra = {}) => ({id: null, task: 'Монтаж', kind: 'Art', unit: 'd', rate: 350.555, days: 1.5, ot: 0, ind: -20, note: null, ...extra});
+async function invoiceCmd(app, id, extra = {}) {
+  const live = await app.page.evaluate(id => INVCLOG.filter(x => x.pj === id && invcLive(x)).map(x => x.no), id);
+  return {invoice_create: {project: id, mark: await mark(app, id), open: live, replace: false, no: NO1, date: '2099-03-01',
+    profile: 'ФОП', cname: null, creg: null, caddr: null, agr: null, agrd: null, ccy: 'USD', eur: null,
+    format: 'en', prices: 'net', ...extra}};
+}
+
+/* Порівняння «команда проти кнопки»: без журналу проєкту (там різні слова) і
+   без номерів, що залежать від годинника. */
+const comparable = app => app.page.evaluate(() => JSON.parse(JSON.stringify({
+  projects: PROJ.map(p => ({...p, log: undefined, rows: p.rows.map(r => ({...r, id: /^r\d{13}_/.test(r.id) || /^r\d{13}$/.test(r.id) && r.id > 'r1700000000009' ? 'new' : r.id}))})),
+  invoices: INVCLOG, clients: CLIENTS, seq: INVSEQ, bizCur: store.get('bizCur', null)})));
+
+async function uiOpen(app, id) { await app.page.evaluate(id => { go('budget'); pjOpen(id); }, id); }
+async function uiInvoice(app, id, fields = {}, pick = null) {
+  await uiOpen(app, id);
+  await app.page.locator('#pjInvoice').click();
+  /* Вікно ставить курсор у перше поле з затримкою: інакше дата набиралась у номер. */
+  await app.page.waitForFunction(() => document.activeElement?.id === 'mff0');
+  for (const [i, v] of Object.entries(fields)) await app.page.locator('#mff' + i).fill(v);
+  await app.page.locator('#modalYes').click();
+  if (pick) await app.page.getByText(pick).click();
+  await app.page.locator('#modal').waitFor({state: 'hidden'});
+  await app.page.waitForTimeout(100);
+}
+
+const finish = async () => {
+  for (const {page, errors, ctx} of apps) {
+    assert.deepEqual(errors, []);
+    assert.deepEqual(await page.evaluate(() => window.__unexpectedCommands), []);
+    await ctx.close();
+  }
+  apps.length = 0;
+};
+
+try {
+  /* ───── 1. кошторис: команда = поля на екрані ───── */
+  {
+    const phone = await open(), mac = await open();
+    const cmd = await draft(phone, P1, {name: 'Лендінг 2', rate: 410.5, tax: 7, usd: 42.25});
+    cmd.project_save.rows[0].task = 'Дизайн-система';
+    cmd.project_save.rows[0].days = 4;
+    cmd.project_save.rows[0].note = 'два кола';
+    cmd.project_save.rows[1].rate = 111.115;
+    const r = await ok(phone, cmd);
+    await uiOpen(mac, P1);
+    const set = async (sel, v) => { await mac.page.locator(sel).fill(String(v)); await mac.page.locator(sel).press('Tab'); };
+    await set('#pjName', 'Лендінг 2'); await set('#pjRate', 410.5); await set('#pjTax', 7); await set('#pjUsd', 42.25);
+    const cell = (r, f) => `#pjTable tr[data-r="${r}"] [data-f="${f}"]`;
+    await set(cell('r1700000000001', 'task'), 'Дизайн-система');
+    await set(cell('r1700000000001', 'days'), 4);
+    await set(cell('r1700000000001', 'note'), 'два кола');
+    await set(cell('r1700000000002', 'rate'), 111.115);
+    assert.deepEqual(await comparable(phone), await comparable(mac), 'кошторис з телефона = руками на Mac');
+    const p = await project(phone, P1);
+    assert.equal(p.rows[0].keep, 'поле, якого телефон не знає', 'невідомі поля рядка збереглися');
+    assert.equal(p.rows[1].ot, 9, 'схований овертайм одиниць не стерся');
+    assert.equal(p.rows[1].rate, 111.115, 'числа не округлюються');
+    assert.match(p.log.at(-1).txt, /^Телефон: кошторис змінено\. Було «Клієнт А · Лендінг».*Дизайн \[Art\] 2 дн\. × \$300 · ескіз; Макети \[Art\] 3 од\./,
+      'старий кошторис — у журналі');
+    const sums = await phone.page.evaluate(id => { const p = PROJ.find(x => x.id === id);
+      return [pjMark(p), pjSum(p, pjUSD), pjSum(p, pjTax), pjSum(p, pjUAH)]; }, P1);
+    assert.deepEqual([r.done.receipt.mark, r.done.receipt.usd, r.done.receipt.taxed, r.done.receipt.uah], sums);
+    assert.equal(r.done.receipt.project, P1);
+    assert.deepEqual(Object.keys(r.done.set).sort(), ['phoneDone', 'projects'], 'лише змінені ключі');
+    assert.match(r.done.day, /^\d{4}-\d{2}-\d{2}$/);
+
+    /* Новий рядок, порядок, прибраний рядок; тип, якого вже немає в переліку. */
+    const c2 = await draft(phone, P1);
+    c2.project_save.rows = [newRow(), c2.project_save.rows[1]];
+    await ok(phone, c2);
+    const after = await project(phone, P1);
+    assert.match(after.rows[0].id, /^r\d{13}_0$/);
+    assert.deepEqual([after.rows[0].rate, after.rows[0].ind, after.rows[0].note], [350.555, -20, '']);
+    assert.equal(after.rows[1].id, 'r1700000000002');
+    await phone.page.evaluate(() => { PJ_TYPES = PJ_TYPES.filter(t => t.k !== 't1700000000009'); });
+    const kept = await draft(phone, P2);
+    kept.project_save.rows[0].days = 5;
+    await ok(phone, kept);
+    assert.equal((await project(phone, P2)).rows[0].type, 't1700000000009', 'незмінений тип прийнято');
+    await refused(phone, await draft(phone, P2, {rows: [newRow({kind: 'Хакінг'})]}), 'invalid', 'rows.kind');
+
+    /* Відмови: кожна — без жодної зміни. */
+    const stale = await draft(phone, P1, {rate: 1});
+    stale.project_save.mark = '0123456789abcdef';
+    await refused(phone, stale, 'changed');
+    await refused(phone, await draft(phone, P1, {rows: [newRow({id: 'r999'})]}), 'changed');
+    await refused(phone, {project_save: {...(await draft(phone, P1)).project_save, id: 'p404'}}, 'missing');
+    await refused(phone, await draft(phone, P1, {rate: -1}), 'invalid', 'rate');
+    await refused(phone, await draft(phone, P1, {rows: []}), 'invalid', 'rows');
+    await refused(phone, {drop_all: {}}, 'invalid', 'kind');
+
+    /* Набране, але ще не прийняте поле Mac входить у відбиток. */
+    await uiOpen(phone, P1);
+    const cmd3 = await draft(phone, P1, {tax: 9});
+    await phone.page.locator('#pjRate').click();
+    await phone.page.locator('#pjRate').fill('999');
+    await refused(phone, cmd3, 'changed');
+    assert.equal(await phone.page.locator('#pjRate').inputValue(), '999', 'набране лишилось');
+    await finish();
+  }
+
+  /* ───── 2. новий проєкт, стан і оплата ───── */
+  {
+    const phone = await open(), mac = await open();
+    const r = await ok(phone, {project_save: {id: null, mark: null, client: 'Клієнт <b>В</b>', name: '<img src=x onerror=alert(1)>',
+      rate: 300, tax: 6, usd: 41.5, rows: [newRow({task: '<img src=y onerror=alert(2)>', note: '<i>x</i>'})]}});
+    const id = r.done.receipt.project;
+    assert.match(id, /^p\d{13}$/);
+    const n = await project(phone, id);
+    assert.deepEqual([n.status, n.rows.length, n.name], ['active', 1, '<img src=x onerror=alert(1)>']);
+    assert.match(n.log.at(-1).txt, /^Телефон: проєкт створено/);
+    await phone.page.evaluate(() => go('budget'));
+    await uiOpen(phone, id);
+    assert.equal(await phone.page.locator('img[onerror]').count(), 0, 'розмітка в назві — текст');
+    await phone.page.evaluate(() => go2set('phone'));
+    assert.equal(await phone.page.locator('#phoneLog img, #phoneLog b:not(.setrn)').count(), 0);
+    assert.match(await phone.page.locator('#phoneLog').textContent(), /<img src=x onerror=alert\(1\)>/);
+
+    const date = await today(mac);
+    await ok(phone, {project_status: {id: P2, was: 'active', to: 'paid', date}});
+    await uiOpen(mac, P2);
+    await mac.page.evaluate(() => { const s = document.getElementById('pjStatus'); s.value = 'paid'; s.dispatchEvent(new Event('change')); });
+    const only = async app => (await comparable(app)).projects.find(p => p.id === P2);
+    assert.deepEqual(await only(phone), await only(mac), 'стан з телефона = селект на Mac');
+    await refused(phone, {project_status: {id: P2, was: 'active', to: 'done', date: null}}, 'changed');
+    await refused(phone, {project_status: {id: 'p404', was: 'active', to: 'done', date: null}}, 'missing');
+
+    /* Оплата: спочатку той самий рахунок з обох боків. */
+    for (const app of [phone, mac]) {
+      await app.page.evaluate(([NO1, P1]) => { INVCLOG.unshift({no: NO1, pj: P1, date: '2099-03-01', client: 'A LTD', total: 100, ccy: 'USD', paid: null, lang: 'en', biz: 'ФОП'});
+        store.set('invcLog', INVCLOG); PROJ.find(p => p.id === P1).status = 'done'; pjSave(); }, [NO1, P1]);
+    }
+    await ok(phone, {invoice_paid: {no: NO1, was: null, to: date}});
+    await mac.page.evaluate(() => { go('budget'); pjBack(); });
+    await mac.page.locator('#invcLogList [data-ipay]').click();
+    const paidView = async app => { const c = await comparable(app); return [c.invoices, c.projects.find(p => p.id === P1)]; };
+    assert.deepEqual(await paidView(phone), await paidView(mac), 'оплата з телефона = «Оплачено» на Mac');
+    await refused(phone, {invoice_paid: {no: NO1, was: null, to: date}}, 'changed');
+    await refused(phone, {invoice_paid: {no: 'нема', was: null, to: date}}, 'missing');
+    await ok(phone, {invoice_paid: {no: NO1, was: date, to: null}});
+    await mac.page.locator('#invcLogList [data-iunpay]').click();
+    assert.deepEqual(await paidView(phone), await paidView(mac), 'знята оплата = ↺ на Mac');
+    await finish();
+  }
+
+  /* ───── 3. рахунок: команда = вікно рахунку ───── */
+  {
+    const phone = await open(), mac = await open();
+    const r = await ok(phone, await invoiceCmd(phone, P1));
+    await uiInvoice(mac, P1, {1: '2099-03-01'});
+    assert.deepEqual(await comparable(phone), await comparable(mac), 'рахунок з телефона = вікно Mac (журнал, src, клієнт, номер, стан)');
+    const inv = (await invoices(phone))[0];
+    assert.equal(inv.no, NO1);
+    assert.equal(inv.src.prof.iban, IBAN);
+    assert.ok(!JSON.stringify(inv.src).includes('iVBOR'), 'картинки підпису в src немає');
+    assert.match(inv.src.sign, /^[0-9a-f]{16}$/);
+    assert.deepEqual([r.done.receipt.invoice, r.done.receipt.total, r.done.receipt.ccy, r.done.receipt.project], [NO1, inv.total, 'USD', P1]);
+    assert.ok(r.done.doc.includes(IBAN) && r.done.doc.includes(NO1), 'документ у відповіді');
+    assert.deepEqual(Object.keys(r.done.set).sort(), ['bizCur', 'invSeq', 'invcLog', 'phoneDone', 'projects', 'clientsDB'].sort().filter(k => r.done.set[k] !== undefined));
+    assert.deepEqual(await phone.page.evaluate(() => window.__savedPdf), [`${NO1}.pdf`], 'файл у «Завантаження» Mac');
+
+    /* Повтор номера: та сама квитанція й документ, другого рахунку немає. */
+    const again = await ok(phone, await invoiceCmd(phone, P1), r.id);
+    assert.deepEqual([again.done.set, again.done.receipt, again.done.doc], [{}, r.done.receipt, r.done.doc]);
+    assert.equal((await invoices(phone)).length, 1);
+    const doc = await ok(phone, {invoice_doc: {no: NO1}});
+    assert.equal(doc.done.doc, r.done.doc, 'invoice_doc складає той самий документ');
+    assert.deepEqual(doc.done.set, {});
+    await refused(phone, {invoice_doc: {no: 'INV-0'}}, 'missing');
+
+    /* Прапорець doc у знімку й відсутність src у ньому. */
+    const snapshot = await phone.page.evaluate(() => phoneData());
+    assert.equal(snapshot.invoices.find(x => x.no === NO1).doc, true);
+    assert.ok(!JSON.stringify(snapshot).includes(IBAN), 'IBAN у знімок не йде');
+    assert.ok(!('src' in snapshot.invoices[0]));
+
+    /* Той самий src у MCP не видно. */
+    await phone.page.waitForTimeout(600);
+    fs.writeFileSync(path.join(art, 'state.json'), await phone.page.evaluate(() => JSON.stringify(window.__ph.disk)));
+    const mcp = spawnSync(process.execPath, ['-e', `const {T}=require(${JSON.stringify(path.join(root, 'mcp', 'tools.js'))});
+      console.log(Object.values(T).map(t => { try { return t.run({}); } catch (e) { return ''; } }).join(' '))`], {env: {...process.env, GROSHI_DIR: art}, encoding: 'utf8', timeout: 30000});
+    assert.equal(mcp.status, 0, mcp.stderr);
+    assert.ok(mcp.stdout.includes(NO1), 'рахунок у MCP видно');
+    assert.ok(!mcp.stdout.includes(IBAN) && !mcp.stdout.includes('Street 1'), 'а src — ні');
+
+    /* Відмови рахунку. */
+    await refused(phone, await invoiceCmd(phone, P1), 'number_taken', NO2);
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, open: []}), 'changed');
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, mark: '0123456789abcdef'}), 'changed');
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, profile: 'Чужий'}), 'invalid', 'profile');
+    await refused(phone, await invoiceCmd(phone, P2, {no: NO2}), 'invalid', 'cname');
+    /* Два мої профілі з однією назвою: чий IBAN — невідомо. */
+    await phone.page.evaluate(() => { BIZPROF.push({...BIZPROF[0], iban: 'UA00'}); });
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2}), 'invalid', 'profile');
+    await phone.page.evaluate(() => { BIZPROF.pop(); });
+    /* Задовгий номер не заводить лічильник за межу точних чисел. */
+    assert.deepEqual(await phone.page.evaluate(() => { const seq = {2026: 4};
+      invcBump('INV-2026-9007199254740992', seq); const kept = {...seq}; invcBump('INV-2026-000012', seq);
+      return [kept, seq]; }), [{2026: 4}, {2026: 12}]);
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, ccy: 'EUR', eur: 0.93}), 'changed');
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, format: 'pdf'}), 'invalid', 'format');
+    await phone.page.evaluate(id => { PROJ.find(p => p.id === id).usd = 0; }, P1);
+    await refused(phone, await invoiceCmd(phone, P1, {no: NO2, ccy: 'UAH'}), 'invalid', 'usd');
+    await phone.page.evaluate(id => { PROJ.find(p => p.id === id).usd = 41.5; }, P1);
+
+    /* Євро за курсом команди; замаскований (null) код клієнта не міняється; заміна. */
+    await ok(phone, await invoiceCmd(phone, P1, {no: NO2, replace: true, ccy: 'EUR', eur: 0.89, caddr: 'Street 2'}));
+    const [b, a] = await invoices(phone);
+    assert.deepEqual([b.no, b.src.eur, b.src.r.eur, a.void.by], [NO2, 0.89, 0.89, NO2]);
+    const expected = await phone.page.evaluate(id => invcRows(PROJ.find(p => p.id === id), a => a, 0.89, 'EUR').reduce((s, x) => s + x.amount, 0), P1);
+    assert.equal(b.total, Math.round(expected * 100) / 100);
+    const client = await phone.page.evaluate(() => CLIENTS['Клієнт А']);
+    assert.deepEqual([client.reg, client.addr], ['12345678', 'Street 2']);
+    /* Заміна кнопкою дає той самий стан. */
+    await uiInvoice(mac, P1, {1: '2099-03-01', 5: 'EUR', 6: 'Street 2'}, 'Це правка: замінити старий');
+    const strip = async app => { const c = await comparable(app);
+      c.invoices.forEach(x => { x.src.eur = x.src.r.eur = 0; x.total = x.no === NO2 ? 0 : x.total; }); return c; };
+    assert.deepEqual(await strip(phone), await strip(mac), 'заміна з телефона = «Це правка» на Mac');
+
+    /* Підпис змінили — старі документи не складаються, прапорець знято. */
+    await phone.page.evaluate(() => { BIZSIGN = null; });
+    await refused(phone, {invoice_doc: {no: NO2}}, 'missing');
+    assert.equal((await phone.page.evaluate(() => phoneData())).invoices.find(x => x.no === NO2).doc, false);
+    /* Завеликий документ: рахунок є, файла у відповіді нема. */
+    await phone.page.evaluate(s => { BIZSIGN = 'data:image/png;base64,' + 'A'.repeat(2.2e6); }, SIGN);
+    const big = await ok(phone, await invoiceCmd(phone, P1, {no: NO3}));
+    assert.equal(big.done.doc, null);
+    assert.equal((await invoices(phone))[0].no, NO3);
+    await finish();
+  }
+
+  /* ───── 4. невдалий запис, паралельна правка, повільний state_set ───── */
+  {
+    const phone = await open();
+    await phone.page.waitForTimeout(600);
+    for (const make of [
+      async () => draft(phone, P1, {rate: 500}),
+      async () => ({project_status: {id: P1, was: 'active', to: 'done', date: null}}),
+      async () => invoiceCmd(phone, P1),
+    ]) {
+      const cmd = await make();
+      const before = [await memory(phone), await disk(phone)];
+      await phone.page.evaluate(() => { window.__ph.fail = true; });
+      const r = await send(phone, cmd);
+      assert.equal(r.refused, 'not_saved');
+      await phone.page.waitForTimeout(600);
+      assert.deepEqual([await memory(phone), await disk(phone)], before, 'стан байт у байт як був');
+      assert.deepEqual(await phone.page.evaluate(() => window.__savedPdf || []), [], 'файла без запису немає');
+    }
+    /* Правка Mac посеред невдалого запису ціла. */
+    const cmd = await invoiceCmd(phone, P1);
+    await phone.page.evaluate(([P1, P2]) => { window.__ph.during = () => {
+      PROJ.find(p => p.id === P2).name = 'Правка Mac';
+      PROJ.find(p => p.id === P1).rows[0].note = 'Mac'; pjSave(); }; }, [P1, P2]);
+    assert.equal((await send(phone, cmd)).refused, 'not_saved');
+    await phone.page.waitForTimeout(600);
+    assert.equal((await project(phone, P2)).name, 'Правка Mac');
+    assert.equal((await project(phone, P1)).rows[0].note, 'Mac');
+    assert.equal((await invoices(phone)).length, 0);
+    assert.match(await disk(phone), /Правка Mac/, 'і вона на диску');
+    /* Те саме при вдалому записі: обидві зміни разом, на диску теж. */
+    await phone.page.evaluate(() => { window.__ph.fail = false; });
+    const next = await invoiceCmd(phone, P1);
+    await phone.page.evaluate(P2 => { window.__ph.during = () => { PROJ.find(p => p.id === P2).name = 'Ще правка'; pjSave(); }; }, P2);
+    await ok(phone, next);
+    await phone.page.waitForTimeout(600);
+    const d = JSON.parse(await disk(phone));
+    assert.equal(d.projects.find(p => p.id === P2).name, 'Ще правка');
+    assert.equal(d.projects.find(p => p.id === P1).status, 'done');
+    assert.equal(d.invcLog[0].no, NO1);
+
+    /* Mac відповідає телефонові одразу після диска, і прохання знімка випереджає
+       кінець phoneApply: у знімку все одно вже нове. Невдалий запис знімка не тримає. */
+    for (const [fail, days] of [[false, 7], [true, 8]]) {
+      const cmd = await draft(phone, P1, {});
+      cmd.project_save.rows[0].days = days;
+      await phone.page.evaluate(fail => { window.__phoneAnswers = []; window.__ph.fail = fail;
+        window.__ph[fail ? 'during' : 'after'] = () => window.__listeners['phone-pull']({payload: {n: 900}}); }, fail);
+      await send(phone, cmd);
+      await phone.page.waitForFunction(() => window.__phoneAnswers.length > 0);
+      const [got] = await phone.page.evaluate(() => window.__phoneAnswers);
+      assert.ok(got.json, 'знімок складено: ' + got.why);
+      assert.equal(JSON.parse(got.json).projects.find(p => p.id === P1).rows[0].days, 7);
+    }
+    await phone.page.evaluate(() => { window.__ph.fail = false; });
+
+    /* Повільний state_set (недописана правка Mac) не лягає після state_apply. */
+    await phone.page.evaluate(P2 => { window.__ph.slow = 700; window.__ph.order.length = 0;
+      PROJ.find(p => p.id === P2).name = 'Недописане'; pjSave(); }, P2);
+    const c = await draft(phone, P1, {rate: 555});
+    await ok(phone, c);
+    await phone.page.waitForTimeout(1500);
+    const order = await phone.page.evaluate(() => window.__ph.order);
+    const at = order.indexOf('apply');
+    assert.ok(order.slice(0, at).includes('done:projects'), 'до запису команди старий state_set долетів: ' + order.join(' '));
+    assert.equal(order.slice(at).filter(x => x === 'set:projects').length, 0, 'після apply projects старим не переписано: ' + order.join(' '));
+    assert.equal(JSON.parse(await disk(phone)).projects.find(p => p.id === P1).rate, 555);
+    await finish();
+  }
+
+  /* ───── 5. не вдається записати вже незаписане — нічого не міняємо ───── */
+  {
+    const phone = await open();
+    await phone.page.evaluate(P2 => {
+      window.__DESK__.stateSet = async () => { throw new Error('диск повний'); };
+      PROJ.find(p => p.id === P2).name = 'x'; pjSave(); }, P2);
+    const before = await memory(phone);
+    const r = await send(phone, {project_status: {id: P1, was: 'active', to: 'done', date: null}});
+    assert.equal(r.refused, 'not_saved');
+    assert.equal(await memory(phone), before);
+    await finish();
+  }
+
+  /* ───── 6. скасування ───── */
+  {
+    const phone = await open();
+    const date = await today(phone);
+    const core = async () => {
+      const c = await comparable(phone);
+      return {projects: c.projects, clients: c.clients};
+    };
+    const undo = id => ok(phone, {undo: {of: id}});
+    const before = await core();
+
+    const edit = await ok(phone, await draft(phone, P1, {name: 'Інша', rate: 1}));
+    await undo(edit.id);
+    assert.deepEqual(await core(), before, 'кошторис повернуто');
+    await refused(phone, {undo: {of: edit.id}}, 'changed');
+
+    const made = await ok(phone, {project_save: {id: null, mark: null, client: 'Клієнт Г', name: 'Новий', rate: 1, tax: 0, usd: 1, rows: []}});
+    await undo(made.id);
+    assert.deepEqual(await core(), before, 'новий проєкт прибрано');
+
+    const status = await ok(phone, {project_status: {id: P1, was: 'active', to: 'paid', date}});
+    await undo(status.id);
+    assert.deepEqual(await core(), before, 'стан і дату повернуто');
+
+    const inv = await ok(phone, await invoiceCmd(phone, P1));
+    const second = await ok(phone, await invoiceCmd(phone, P1, {no: NO2, replace: true}));
+    const paid = await ok(phone, {invoice_paid: {no: NO2, was: null, to: date}});
+    await undo(paid.id);
+    let log = await invoices(phone);
+    assert.equal(log[0].paid, null, 'оплату знято назад');
+    assert.equal((await project(phone, P1)).status, 'done');
+    await undo(second.id);
+    log = await invoices(phone);
+    assert.ok(log[0].void && !log[1].void, 'новий не рахується, замінений знову живий');
+    assert.equal((await phone.page.evaluate(() => INVSEQ))[YEAR], 2, 'номер не повертається');
+    await undo(inv.id);
+    log = await invoices(phone);
+    assert.ok(log.every(x => x.void), 'обидва скасовано');
+    assert.equal((await project(phone, P1)).status, 'active');
+    assert.deepEqual((await core()).clients, before.clients, 'запис клієнта повернуто');
+
+    /* Після зміни виставили рахунок: ні кошторис, ні стан під ним не повертаються. */
+    const edited = await ok(phone, await draft(phone, P1, {rate: 7}));
+    const first = await ok(phone, await invoiceCmd(phone, P1, {no: 'INV-2026-011'}));
+    await refused(phone, {undo: {of: edited.id}}, 'changed');
+    const extra = await ok(phone, await invoiceCmd(phone, P1, {no: 'INV-2026-012', replace: false}));
+    const kept = (await core()).clients;
+    await undo(first.id);
+    assert.equal((await project(phone, P1)).status, 'done', 'за проєктом ще є живий рахунок');
+    assert.deepEqual((await core()).clients, kept, 'клієнт новішого рахунку лишається');
+    await undo(extra.id);
+    await phone.page.evaluate(id => { const p = PROJ.find(p => p.id === id); p.status = 'active'; delete p.paidAt;
+      Object.keys(CLIENTS).forEach(k => delete CLIENTS[k]); pjSave(); }, P1);
+    await undo(edited.id);
+    assert.equal((await project(phone, P1)).rate, before.projects.find(p => p.id === P1).rate);
+    const closed = await ok(phone, {project_status: {id: P2, was: 'active', to: 'done', date: null}});
+    await phone.page.evaluate(id => { INVCLOG.unshift({no: 'INV-2026-013', pj: id, date: '01.03.2099', total: 5, ccy: 'USD', paid: null});
+      store.set('invcLog', INVCLOG); }, P2);
+    await refused(phone, {undo: {of: closed.id}}, 'changed');
+    await phone.page.evaluate(id => { INVCLOG.shift(); store.set('invcLog', INVCLOG);
+      PROJ.find(p => p.id === id).status = 'active'; pjSave(); }, P2);
+
+    /* Пізніша правка не стирається. */
+    const later = await ok(phone, await draft(phone, P1, {rate: 2}));
+    await phone.page.evaluate(id => { PROJ.find(p => p.id === id).rate = 3; pjSave(); }, P1);
+    await refused(phone, {undo: {of: later.id}}, 'changed');
+    const st = await ok(phone, {project_status: {id: P1, was: 'active', to: 'done', date: null}});
+    await ok(phone, {project_status: {id: P1, was: 'done', to: 'active', date: null}});
+    await refused(phone, {undo: {of: st.id}}, 'changed');
+    await refused(phone, {undo: {of: 'f'.repeat(32)}}, 'missing');
+    const u = await phone.page.evaluate(() => store.get('phoneDone', []).find(e => e.k === 'undo').id);
+    await refused(phone, {undo: {of: u}}, 'invalid', 'of');
+
+    /* Кнопка «Скасувати» на Mac — та сама функція. */
+    const mine = await ok(phone, {project_status: {id: P2, was: 'active', to: 'done', date: null}});
+    await phone.page.evaluate(() => go2set('phone'));
+    await phone.page.locator(`#phoneLog [data-id="${mine.id}"] button`).click();
+    await phone.page.evaluate(() => { INBOX_Q.then(() => { window.__ph.idle = 'undo'; }); });
+    await phone.page.waitForFunction(() => window.__ph.idle === 'undo');
+    assert.equal((await project(phone, P2)).status, 'active');
+    assert.equal(await phone.page.locator(`#phoneLog [data-id="${mine.id}"] button`).isDisabled(), true);
+    await phone.page.waitForTimeout(600);
+    assert.equal(JSON.parse(await disk(phone)).projects.find(p => p.id === P2).status, 'active', 'на диску теж');
+    /* Відповідь загубилась, зміну скасували на Mac: повтор не каже «готово». */
+    const lost = await send(phone, {project_status: {id: P2, was: 'active', to: 'done', date: null}}, mine.id);
+    assert.equal(lost.refused, 'changed');
+
+    /* Обсяг: останні 200, дані скасування — поки все вміщається в мегабайт. */
+    const trimmed = await phone.page.evaluate(() => {
+      const big = i => ({id: String(i), k: 'project_save', receipt: {}, u: {blob: 'я'.repeat(10000)}});
+      const out = phcTrim(Array.from({length: 230}, (_, i) => big(i)));
+      return [out.length, out[0].id, JSON.stringify(out).length, new TextEncoder().encode(JSON.stringify(out)).length,
+        !!out[0].u, !!out.at(-1).u, out.filter(e => e.u).length];
+    });
+    assert.deepEqual([trimmed[0], trimmed[1], trimmed[4], trimmed[5]], [200, '30', false, true]);
+    assert.ok(trimmed[3] <= 1024 * 1024 && trimmed[6] > 40, JSON.stringify(trimmed));
+    await finish();
+  }
+
+  /* ───── 7. Mac не смикається, налаштування ───── */
+  {
+    const phone = await open();
+    await uiOpen(phone, P1);
+    await phone.page.locator('#pjName').click();
+    const shown = () => phone.page.locator('#pjStatus').evaluate(s => s.value);
+    await ok(phone, {project_status: {id: P1, was: 'active', to: 'done', date: null}});
+    assert.equal(await shown(), 'active', 'поки курсор у полі — не перемальовуємо');
+    await phone.page.locator('#pjName').blur();
+    await phone.page.waitForFunction(() => document.getElementById('pjStatus').value === 'done');
+
+    /* Відкрите вікно рахунку не закривається. */
+    await phone.page.locator('#pjInvoice').click();
+    await phone.page.locator('#mff0').waitFor();
+    await ok(phone, {project_status: {id: P2, was: 'active', to: 'done', date: null}});
+    assert.equal(await phone.page.locator('#modal').isVisible(), true);
+    /* Телефон зайняв номер, запропонований у вікні: «Створити» не стирає його рахунок. */
+    assert.equal(await phone.page.locator('#mff0').inputValue(), NO1);
+    await ok(phone, await invoiceCmd(phone, P2, {cname: 'B LTD'}));
+    await phone.page.locator('#modalYes').click();
+    await phone.page.locator('#pjMsg').getByText('щойно зайняв інший рахунок').waitFor();
+    assert.deepEqual((await invoices(phone)).map(x => [x.no, x.pj]), [[NO1, P2]], 'рахунок телефона цілий, другого немає');
+    /* Те саме, коли «Створити» натиснули посеред запису телефона. */
+    await phone.page.locator('#pjInvoice').click();
+    await phone.page.waitForFunction(() => document.activeElement?.id === 'mff0');
+    assert.equal(await phone.page.locator('#mff0').inputValue(), NO2);
+    await phone.page.evaluate(() => { window.__ph.during = () => document.getElementById('modalYes').click(); });
+    await ok(phone, await invoiceCmd(phone, P2, {no: NO2, replace: false}));
+    await phone.page.waitForTimeout(400);
+    assert.deepEqual((await invoices(phone)).map(x => [x.no, x.pj]), [[NO2, P2], [NO1, P2]], 'і цей рахунок телефона цілий');
+
+    /* Налаштування: перемикач видно лише з телефоном; тумблер нічого не зсуває. */
+    await phone.page.evaluate(() => {
+      window.__phone.status = {...window.__phone.status, on: true, listening: true, paired_at: 1, change: false};
+      go2set('phone');
+    });
+    await phone.page.locator('#phoneChangeRow').waitFor();
+    const boxes = () => phone.page.evaluate(() => ['phoneChangeRow', 'phoneLog', 'phoneOnSw'].map(id => {
+      const r = document.getElementById(id).getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+    const was = await boxes();
+    await phone.page.locator('#phoneChangeSw').click();
+    await phone.page.waitForFunction(() => window.__phone.status.change === true);
+    await phone.page.waitForTimeout(200);
+    assert.equal(await phone.page.locator('#phoneChangeSw').isChecked(), true);
+    assert.deepEqual(await boxes(), was, 'нічого не смикнулось');
+    assert.deepEqual(await phone.page.evaluate(() => window.__phone.calls.filter(c => c.command === 'phone_change_on').map(c => c.args)),
+      [{on: true, pin: null}]);
+    await phone.page.screenshot({path: path.join(art, 'settings.png')});
+    await phone.page.evaluate(() => { window.__phone.status.paired_at = null; go('overview'); go2set('phone'); });
+    await phone.page.locator('#phoneChangeRow').waitFor({state: 'hidden'});
+    await finish();
+  }
+} finally {
+  await browser.close();
+}
+console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, Налаштування — OK');

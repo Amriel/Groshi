@@ -1,0 +1,39 @@
+[package]
+name = "groshi-phone"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+# Підбирає версії, що збираються на rust-version, а не найновіші.
+resolver = "3"
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+# Штучні дані для симулятора; у звичайну збірку апки не потрапляють.
+demo = []
+
+[dependencies]
+phone-core = { path = "../../phone-core" }
+uniffi = "=0.33.0"
+zeroize = "1"
+
+[dev-dependencies]
+# Спільні приклади кошторису. Без float_roundtrip звірка до біта брехала б.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# UniFFI перетворює паніку на помилку у Swift лише коли є розмотування стека.
+[profile.release]
+panic = "unwind"
+
+# Друкує суми моста для `tests/phone_sums.mjs`; лише зі штучними даними проби.
+[[example]]
+name = "sums"
+required-features = ["demo"]
