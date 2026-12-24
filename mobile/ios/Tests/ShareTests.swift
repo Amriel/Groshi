@@ -74,10 +74,17 @@ private func document(_ pdf: Data) throws -> PDFDocument {
 }
 
 // Веб-вигляд і таймер — справжні, тож по черзі й із запасом часу.
-@MainActor @Suite(.serialized, .timeLimit(.minutes(2)))
+@MainActor @Suite(.serialized, .timeLimit(.minutes(3)))
 struct ShareTests {
+    /// Межа апки (15 с) — для людини, що чекає на рахунок. На спільному Mac GitHub головний потік
+    /// ділять усі набори: таймер спрацьовував на 24-й секунді, і падав вигляд PDF, а не його швидкість.
+    /// Дві підготовки по хвилині ще вміщаються в строк тесту.
+    private func patient(_ rules: String = InvoicePdf.blockAll) -> InvoicePdf {
+        InvoicePdf(rules: rules, limit: .seconds(60))
+    }
+
     @Test func shortInvoiceIsOneA4Page() async throws {
-        let pdf = try document(try await InvoicePdf().make(invoice()))
+        let pdf = try document(try await patient().make(invoice()))
         #expect(pdf.pageCount == 1)
         let box = try #require(pdf.page(at: 0)).bounds(for: .mediaBox)
         #expect(abs(box.width - 595.2) < 1 && abs(box.height - 841.8) < 1)
@@ -88,7 +95,7 @@ struct ShareTests {
     }
 
     @Test func longInvoiceSplitsWithoutCuttingRows() async throws {
-        let pdf = try document(try await InvoicePdf().make(invoice(rows: 60, tall: true)))
+        let pdf = try document(try await patient().make(invoice(rows: 60, tall: true)))
         #expect(pdf.pageCount > 1)
         let pages = (0..<pdf.pageCount).map { pdf.page(at: $0)?.string ?? "" }
         // Початок і кінець кожного рядка — на одній і тій самій сторінці, і лише раз.
@@ -110,15 +117,15 @@ struct ShareTests {
         let image = "<img src=\"data:image/png;base64,\(red.base64EncodedString())\" alt=\"\">"
         let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
             + "style-src 'unsafe-inline'; img-src data:\">"
-        let with = try await InvoicePdf().make(invoice(head: csp, extra: image))
-        let without = try await InvoicePdf().make(invoice(head: csp))
+        let with = try await patient().make(invoice(head: csp, extra: image))
+        let without = try await patient().make(invoice(head: csp))
         #expect(try redPixels(with) > 1000)
         #expect(try redPixels(without) == 0)
     }
 
     /// Друк iOS типово викидає фони: білий заголовок таблиці ставав невидимим.
     @Test func tableHeaderKeepsItsBackground() async throws {
-        let pdf = try await InvoicePdf().make(invoice())
+        let pdf = try await patient().make(invoice())
         // #3a3f45
         #expect(try pixels(pdf) { $0 > 45 && $0 < 75 && $1 > 50 && $1 < 80 && $2 > 55 && $2 < 85 } > 3000)
     }
@@ -149,20 +156,20 @@ struct ShareTests {
         let extra = "<img src=\"\(base)/x.png\"><iframe src=\"\(base)/f\"></iframe>"
         let html = invoice(head: head, extra: extra)
 
-        _ = try await InvoicePdf().make(html)
+        _ = try await patient().make(html)
         try await Task.sleep(for: .milliseconds(500))
         #expect(listener.hits == 0)
 
         // Контроль: зі списком, що нічого не ловить, той самий документ до порту доходить.
         let open = #"[{"trigger":{"url-filter":"nothing-matches-this"},"action":{"type":"block"}}]"#
-        _ = try? await InvoicePdf(rules: open).make(html)
+        _ = try? await patient(open).make(html)
         try await Task.sleep(for: .milliseconds(500))
         #expect(listener.hits > 0)
     }
 
     @Test func noRulesNoLoad() async {
         await #expect(throws: InvoicePdf.Failure.rules) {
-            try await InvoicePdf(rules: "не список").make(invoice())
+            try await patient("не список").make(invoice())
         }
     }
 
