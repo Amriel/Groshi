@@ -21,6 +21,7 @@ use zeroize::ZeroizeOnDrop;
 mod ask;
 mod ask_serve;
 mod change;
+mod edit;
 mod fop;
 pub mod invest;
 mod mask;
@@ -35,6 +36,8 @@ mod wire;
 mod ask_tests;
 #[cfg(test)]
 mod change_tests;
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
@@ -51,6 +54,10 @@ pub use ask::{
 pub use change::{
     Ccy, Change, Format, InvoiceDraft, Order, Outcome, PaidChange, Prices, ProjectDraft, Receipt,
     Refusal, Restore, RowDraft, Status, StatusChange, SwitchOff, Unit,
+};
+pub use edit::{
+    Bank, CashAdd, DebtAdd, DebtBack, Edit, EditCat, EditTag, FindAnswer, OpCategory, OpNote,
+    OpRefund, OpTag, Price, SubscriptionDraft, Tag, MAX_MEMO, MAX_WHO,
 };
 pub use fop::{Fop, FopQuarter};
 pub use mask::mask;

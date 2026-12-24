@@ -7,13 +7,16 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::edit::{
+    CashAdd, DebtAdd, DebtBack, FindAnswer, OpCategory, OpNote, OpRefund, OpTag, SubscriptionDraft,
+};
 use crate::Id;
 
 /// Номери проєктів і рядків дає Mac, і вони короткі; межа лише від сміття.
 const ID: usize = 64;
-const NAME: usize = 120;
+pub(crate) const NAME: usize = 120;
 const KIND: usize = 60;
-const NOTE: usize = 300;
+pub(crate) const NOTE: usize = 300;
 /// Чи схоже це на курс євро до долара; чи він нинішній, звіряє Mac.
 const EUR: std::ops::RangeInclusive<f64> = 0.2..=5.0;
 const NO: usize = 40;
@@ -49,6 +52,18 @@ pub enum Change {
     },
     SubscriptionRestore(Restore),
     SubscriptionOff(SwitchOff),
+    SubscriptionFind(FindAnswer),
+    SubscriptionSave(SubscriptionDraft),
+    OpCategory(OpCategory),
+    OpNote(OpNote),
+    OpTag(OpTag),
+    OpRefund(OpRefund),
+    DebtAdd(DebtAdd),
+    DebtBack(DebtBack),
+    CashAdd(CashAdd),
+    /// Оновити дані банку зараз. Нічого не міняє, тож скасовувати нема чого. Дужки — щоб
+    /// у JSON лишився обʼєкт, як у решти.
+    BankSync {},
     /// `of` — номер команди. Попередні значення тримає Mac, тож старих даних
     /// телефон не називає й підробити їх не може.
     Undo {
@@ -214,6 +229,9 @@ pub struct Receipt {
     pub invoice: Option<String>,
     pub total: Option<f64>,
     pub ccy: Option<Ccy>,
+    /// Скільки операцій отримали категорію.
+    #[serde(default)]
+    pub count: Option<u32>,
 }
 
 #[derive(PartialEq)]
@@ -291,6 +309,7 @@ macro_rules! opaque {
         }
     )*};
 }
+pub(crate) use opaque;
 
 opaque!(ProjectDraft RowDraft StatusChange InvoiceDraft PaidChange Restore SwitchOff Receipt);
 
@@ -304,6 +323,16 @@ impl fmt::Debug for Change {
             Change::InvoiceDoc { .. } => "InvoiceDoc",
             Change::SubscriptionRestore(_) => "SubscriptionRestore",
             Change::SubscriptionOff(_) => "SubscriptionOff",
+            Change::SubscriptionFind(_) => "SubscriptionFind",
+            Change::SubscriptionSave(_) => "SubscriptionSave",
+            Change::OpCategory(_) => "OpCategory",
+            Change::OpNote(_) => "OpNote",
+            Change::OpTag(_) => "OpTag",
+            Change::OpRefund(_) => "OpRefund",
+            Change::DebtAdd(_) => "DebtAdd",
+            Change::DebtBack(_) => "DebtBack",
+            Change::CashAdd(_) => "CashAdd",
+            Change::BankSync {} => "BankSync",
             Change::Undo { .. } => "Undo",
         })
     }
@@ -354,12 +383,22 @@ impl Order {
             Change::InvoiceDoc { no } => filled("no", no, NO),
             Change::SubscriptionRestore(r) => r.check(),
             Change::SubscriptionOff(o) => hex("key", &o.key, 16),
+            Change::SubscriptionFind(f) => f.check(),
+            Change::SubscriptionSave(d) => d.check(),
+            Change::OpCategory(c) => c.check(),
+            Change::OpNote(n) => n.check(),
+            Change::OpTag(t) => t.check(),
+            Change::OpRefund(r) => r.check(),
+            Change::DebtAdd(d) => d.check(),
+            Change::DebtBack(d) => d.check(),
+            Change::CashAdd(c) => c.check(),
+            Change::BankSync {} => Ok(()),
             Change::Undo { of } => hex("of", of, 32),
         }
     }
 }
 
-fn need(ok: bool, field: &str) -> Result<(), Refusal> {
+pub(crate) fn need(ok: bool, field: &str) -> Result<(), Refusal> {
     if ok {
         Ok(())
     } else {
@@ -367,7 +406,7 @@ fn need(ok: bool, field: &str) -> Result<(), Refusal> {
     }
 }
 
-fn text(field: &str, s: &str, max: usize) -> Result<(), Refusal> {
+pub(crate) fn text(field: &str, s: &str, max: usize) -> Result<(), Refusal> {
     // U+FEFF `trim` у JS зрізає, а в Rust — ні.
     let edge = |c: char| c.is_whitespace() || c == '\u{feff}';
     need(
@@ -379,7 +418,7 @@ fn text(field: &str, s: &str, max: usize) -> Result<(), Refusal> {
     )
 }
 
-fn filled(field: &str, s: &str, max: usize) -> Result<(), Refusal> {
+pub(crate) fn filled(field: &str, s: &str, max: usize) -> Result<(), Refusal> {
     need(!s.is_empty(), field)?;
     text(field, s, max)
 }
@@ -397,7 +436,7 @@ fn number(field: &str, v: f64, max: f64) -> Result<(), Refusal> {
     need((0.0..=max).contains(&v), field)
 }
 
-fn hex(field: &str, s: &str, len: usize) -> Result<(), Refusal> {
+pub(crate) fn hex(field: &str, s: &str, len: usize) -> Result<(), Refusal> {
     // Лише малі літери: Mac порівнює номери як рядки.
     need(
         s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
@@ -406,7 +445,7 @@ fn hex(field: &str, s: &str, len: usize) -> Result<(), Refusal> {
 }
 
 /// `РРРР-ММ-ДД`, і такий день справді є.
-fn date(field: &str, s: &str) -> Result<(), Refusal> {
+pub(crate) fn date(field: &str, s: &str) -> Result<(), Refusal> {
     let real = || {
         let &[a, b, c, d, b'-', e, f, b'-', g, h] = s.as_bytes() else {
             return None;

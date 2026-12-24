@@ -8,6 +8,7 @@ use serde_ignored::Path;
 use serde_json::Value;
 
 use crate::change::{forbidden, Ccy, Format, Status, Unit};
+use crate::edit::{check_edit, Edit, Tag};
 use crate::fop::{check_fop, Fop};
 use crate::invest::{check_card, check_invest, Card, Invest};
 use crate::mask::{mask, mask_snapshot};
@@ -132,6 +133,9 @@ pub struct Snapshot {
     /// Чи вміє Mac вимкнути підписку на прохання телефона. `false` — старий Mac.
     #[serde(default)]
     pub can_sub_off: bool,
+    /// `None` — старий Mac: операцій, боргів і підписок із телефона не змінити.
+    #[serde(default)]
+    pub edit: Option<Edit>,
     /// Разом за активними. `None` — копія без підписок.
     #[serde(default)]
     pub subs_month: Option<f64>,
@@ -485,9 +489,14 @@ pub struct Op {
     /// Примітка власника.
     #[serde(default)]
     pub memo: Option<String>,
-    /// Позначка власника.
+    /// Чи сховала маска щось у примітці: таку телефон не звіряє й не показує в полі.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub memo_masked: bool,
+    /// Позначка власника словами: «борг · Оля · повернуто».
     #[serde(default)]
     pub tag: Option<String>,
+    #[serde(default)]
+    pub tag_key: Option<Tag>,
     // Три наступні — у валюті рахунку.
     #[serde(default)]
     pub cashback: Option<f64>,
@@ -566,6 +575,9 @@ pub enum Every {
 pub struct Regular {
     /// Відбиток ключа Mac: та сама підписка в новому знімку.
     pub key: String,
+    /// Відбиток того, що можна правити; `None` — старий Mac.
+    #[serde(default)]
+    pub mark: Option<String>,
     pub name: String,
     pub cat: String,
     pub period: Every,
@@ -586,6 +598,8 @@ pub struct Regular {
     pub conf: Option<String>,
     /// Місця операцій в `ops`, новіші перші.
     pub ops: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masked: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -641,6 +655,14 @@ pub struct Debt {
     /// копія від старішого Mac.
     #[serde(default)]
     pub person: Option<u32>,
+    /// Відбиток боргу; `None` — старий Mac.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Місце операції в `ops`; `None` — борг додано вручну чи операція не вмістилася.
+    #[serde(default)]
+    pub op: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masked: Vec<String>,
 }
 
 // `Debug` без вмісту: випадковий `{:?}` у журналі не повинен винести суми чи
@@ -724,13 +746,15 @@ pub fn prepare(json: &str, now: i64, allow: Allow) -> Result<Prepared, Error> {
 
 /// Подробиці, без яких операція лишається собою: перші йдуть під ніж, коли
 /// знімок завеликий. `id`, `sub` і `refund_of` тримаємо для списків і пошуку.
-const DETAILS: [&str; 14] = [
+const DETAILS: [&str; 16] = [
     "mcc",
     "comment",
     "counter",
     "note",
     "memo",
+    "memo_masked",
     "tag",
+    "tag_key",
     "cashback",
     "commission",
     "balance",
@@ -1000,6 +1024,7 @@ fn check_values(s: &Snapshot, now: i64) -> Result<(), String> {
                 })?;
             }
         }
+        need(!op.memo_masked, || format!("ops.{i}.memo_masked"))?;
         for (name, id) in [
             ("id", &op.id),
             ("refund_of", &op.refund_of),
@@ -1041,7 +1066,16 @@ fn check_values(s: &Snapshot, now: i64) -> Result<(), String> {
             need(d.date.as_deref().is_none_or(is_date), || {
                 format!("{name}.{i}.date")
             })?;
+            need(d.key.as_deref().is_none_or(is_mark), || {
+                format!("{name}.{i}.key")
+            })?;
+            let known = |n: u32| usize::try_from(n).is_ok_and(|n| n < s.ops.len());
+            need(d.op.is_none_or(known), || format!("{name}.{i}.op"))?;
+            need(d.masked.is_empty(), || format!("{name}.{i}.masked"))?;
         }
+    }
+    if let Some(edit) = &s.edit {
+        check_edit(edit)?;
     }
     if let Some(advisor) = &s.advisor {
         check_advisor(advisor, now)?;
@@ -1154,6 +1188,10 @@ fn check_subs(s: &Snapshot) -> Result<(), String> {
         for (i, r) in list.iter().enumerate() {
             let at = format!("{name}.{i}");
             need(is_mark(&r.key), || format!("{at}.key"))?;
+            need(r.mark.as_deref().is_none_or(is_mark), || {
+                format!("{at}.mark")
+            })?;
+            need(r.masked.is_empty(), || format!("{at}.masked"))?;
             need(r.orig.as_ref().is_none_or(|o| is_ccy(&o.ccy)), || {
                 format!("{at}.orig.ccy")
             })?;
@@ -1268,7 +1306,7 @@ fn number(digits: &[u8]) -> Option<u32> {
 
 /// Ідентифікатор операції: вузький набір символів і без 13+ цифр підряд, бо
 /// його не маскують.
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     let mut digits = 0;
     (1..=64).contains(&s.len())
         && s.bytes().all(|b| {

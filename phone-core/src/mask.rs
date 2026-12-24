@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex_lite::{Captures, Regex};
 
 use crate::change::forbidden;
+use crate::edit::{Edit, EditCat, EditTag};
 use crate::fop::Fop;
 use crate::invest::{
     Card, Deal, DivNext, DivPaid, DivPayer, Invest, NavMark, Plat, Slice, Step, Watch,
@@ -805,6 +806,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         finds,
         subs_off,
         can_sub_off: _,
+        edit,
         subs_month: _,
         subs_year: _,
         invest,
@@ -866,7 +868,9 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         counter,
         note,
         memo,
+        memo_masked,
         tag,
+        tag_key: _,
         cashback: _,
         commission: _,
         balance: _,
@@ -878,9 +882,10 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         manual: _,
     } in ops
     {
-        for text in [sub, comment, counter, note, memo, tag] {
+        for text in [sub, comment, counter, note, tag] {
             hide_opt(text);
         }
+        *memo_masked = memo.as_mut().is_some_and(|text| !unchanged(text, hide));
         if let Some(Orig { amount: _, ccy: _ }) = in_op {}
         hide_opt(time);
         hide(title);
@@ -903,6 +908,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
     for Regular {
         // Відбиток: обмежений перевіркою (`is_mark`).
         key: _,
+        mark: _,
         name,
         cat,
         period: _,
@@ -916,14 +922,16 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         why,
         conf,
         ops: _,
+        masked,
     } in subs
         .iter_mut()
         .chain(finds)
         .chain(subs_off.iter_mut().flatten())
     {
-        hide(name);
-        hide(cat);
-        for text in [note, why, conf] {
+        flag(masked, "name", name, hide);
+        flag(masked, "cat", cat, hide);
+        flag_opt(masked, "note", note);
+        for text in [why, conf] {
             hide_opt(text);
         }
         if let Some(Orig { amount: _, ccy: _ }) = orig {}
@@ -975,11 +983,34 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         amount: _,
         title,
         person: _,
+        key: _,
+        op: _,
+        masked,
     } in debts.iter_mut().chain(debts_back)
     {
-        hide(who);
+        flag(masked, "who", who, hide);
         hide_opt(note);
         hide_opt(title);
+    }
+    if let Some(Edit {
+        cats,
+        tags,
+        tag_cats,
+        who,
+        bank: _,
+    }) = edit
+    {
+        // Назву категорії й імʼя телефон повертає дослівно: зі зірочками Mac завів би нові.
+        cats.retain_mut(|EditCat { name, subs }| {
+            subs.retain_mut(|sub| unchanged(sub, hide));
+            unchanged(name, hide)
+        });
+        for EditTag { key: _, name } in tags {
+            hide(name);
+        }
+        for list in [tag_cats, who] {
+            list.retain_mut(|name| unchanged(name, hide));
+        }
     }
     if let Some(Fop {
         year: _,

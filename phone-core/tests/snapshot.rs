@@ -104,7 +104,7 @@ fn empty_app() {
         "cats": [], "months": [], "ops": [], "pays": [], "positions": [], "invoices": [], "debts": [],
         "mccs": [], "accounts": [], "forecast": null, "detail_from": null,
         "projects": [], "templates": [], "clients": [], "profiles": [], "work_types": [],
-        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_off": [], "can_sub_off": true, "subs_month": null,
+        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_off": [], "can_sub_off": true, "edit": null, "subs_month": null,
         "subs_year": null, "invest": null, "debts_back": [], "fop": null, "advisor": null
     });
     let got = prep(&v).unwrap();
@@ -180,6 +180,11 @@ fn missing_option_field_rejected() {
         ("/subs/0", "note"),
         ("/finds/0", "conf"),
         ("/subs_off/0", "last"),
+        ("/subs/0", "mark"),
+        ("/finds/0", "mark"),
+        ("/debts/0", "key"),
+        ("/debts/3", "op"),
+        ("/debts_back/0", "key"),
     ] {
         let mut v = demo();
         key(&mut v, parent, name, None);
@@ -1106,7 +1111,7 @@ fn old_copy_without_new_fields_reads() {
     assert!(got.ops.iter().all(|op| op.id.is_none() && !op.manual));
 }
 
-const NEW_OP: [&str; 17] = [
+const NEW_OP: [&str; 18] = [
     "id",
     "sub",
     "mcc",
@@ -1115,6 +1120,7 @@ const NEW_OP: [&str; 17] = [
     "note",
     "memo",
     "tag",
+    "tag_key",
     "cashback",
     "commission",
     "balance",
@@ -1128,6 +1134,9 @@ const NEW_OP: [&str; 17] = [
 
 #[test]
 fn mac_must_send_every_new_field() {
+    let mut v = demo();
+    key(&mut v, "", "edit", None);
+    assert!(bad(&v).contains("edit"));
     for name in NEW_OP {
         let mut v = demo();
         key(&mut v, "/ops/0", name, None);
@@ -1338,6 +1347,11 @@ fn masked_comes_only_from_rust() {
         "/templates/0/rows/0",
         "/clients/1",
         "/invoices/0",
+        "/subs/0",
+        "/finds/0",
+        "/subs_off/0",
+        "/debts/0",
+        "/debts_back/0",
     ] {
         let mut v = accepted_demo();
         key(&mut v, pointer, "masked", Some(json!([])));
@@ -1347,6 +1361,9 @@ fn masked_comes_only_from_rust() {
     }
     let bytes = prepare(DEMO, NOW, NONE).unwrap();
     let v: Value = serde_json::from_slice(bytes.as_bytes()).unwrap();
+    let mut v2 = accepted_demo();
+    key(&mut v2, "/ops/0", "memo_masked", Some(json!(true)));
+    assert!(bad(&v2).contains("ops.0.memo_masked"));
     // Порожні позначки в байти не пишуться.
     assert!(v["projects"][0].get("masked").is_none());
     assert_eq!(v["clients"][0]["masked"], json!(["reg"]));
@@ -1373,6 +1390,14 @@ fn masked_names_every_changed_field() {
         "/clients/1/agr_date",
         "/invoices/0/client",
         "/work_types/0/name",
+        "/ops/4/memo",
+        "/subs/0/name",
+        "/subs/0/note",
+        "/finds/0/cat",
+        "/subs_off/0/why",
+        "/debts/3/who",
+        "/debts/3/note",
+        "/debts_back/0/who",
     ] {
         set(&mut v, pointer, secret.clone());
     }
@@ -1394,6 +1419,105 @@ fn masked_names_every_changed_field() {
     );
     assert_eq!(got.invoices[0].masked, ["client", "no"]);
     assert_eq!(got.work_types[0].name, "x •••");
+    let hidden: Vec<bool> = got.ops.iter().map(|o| o.memo_masked).collect();
+    assert_eq!(hidden.iter().filter(|m| **m).count(), 1);
+    assert!(hidden[4]);
+    assert_eq!(got.subs[0].masked, ["name", "note"]);
+    assert_eq!(got.finds[0].masked, ["cat"]);
+    // Пояснення пошуку телефон назад не шле.
+    assert!(got.subs_off.unwrap()[0].masked.is_empty());
+    assert_eq!(got.debts[3].masked, ["who"]);
+    assert_eq!(got.debts_back[0].masked, ["who"]);
+}
+
+#[test]
+fn edit_lists_drop_every_changed_name() {
+    let mut v = accepted_demo();
+    let secret = json!(format!("x {IBAN}"));
+    for pointer in [
+        "/edit/cats/0/name",
+        "/edit/cats/2/subs/0",
+        "/edit/tag_cats/0",
+        "/edit/who/1",
+        "/edit/tags/1/name",
+    ] {
+        set(&mut v, pointer, secret.clone());
+    }
+    let bytes = prepare(&v.to_string(), NOW, NONE).unwrap();
+    let text = std::str::from_utf8(bytes.as_bytes()).unwrap();
+    assert!(!text.contains("1234567"), "{text}");
+    let edit = read(bytes.as_bytes()).unwrap().edit.unwrap();
+    // Назву зі зірочками телефон повернув би як нову категорію чи людину.
+    assert_eq!(edit.cats.len(), 10);
+    assert_eq!(edit.cats[0].name, "Готівка");
+    assert_eq!(edit.cats[1].subs, ["Оренда"]);
+    assert_eq!(edit.tag_cats, ["Готівка"]);
+    assert_eq!(edit.who, ["Марко", "Тарас"]);
+    // Мітку телефон називає ключем, тож підпис лише ховаємо.
+    assert_eq!(edit.tags[1].name, "x •••");
+}
+
+/// Примітку на кілька рядків телефон править і звіряє дослівно.
+#[test]
+fn a_note_in_several_lines_arrives_as_it_is() {
+    let mut v = accepted_demo();
+    set(&mut v, "/ops/4/memo", json!("Олі\nна день народження"));
+    set(&mut v, "/ops/5/memo", json!("ж".repeat(301)));
+    let got = prep(&v).unwrap();
+    assert_eq!(got.ops[4].memo.as_deref(), Some("Олі\nна день народження"));
+    assert!(!got.ops[4].memo_masked);
+    assert!(got.ops[5].memo_masked);
+}
+
+#[test]
+fn edit_and_new_marks_are_checked() {
+    for (pointer, path, wrong) in [
+        ("/subs/0/mark", "subs.0.mark", json!("Музика")),
+        ("/finds/0/mark", "finds.0.mark", json!("")),
+        ("/debts/0/key", "debts.0.key", json!("dm:1")),
+        ("/debts_back/0/key", "debts_back.0.key", json!("0")),
+        ("/debts/0/op", "debts.0.op", json!(21)),
+    ] {
+        let mut v = accepted_demo();
+        set(&mut v, pointer, wrong.clone());
+        let why = bad(&v);
+        assert!(why.contains(path), "{path} {wrong}: {why}");
+    }
+    for (pointer, wrong) in [("/edit/bank", "on"), ("/ops/0/tag_key", "подарунок")] {
+        let mut v = accepted_demo();
+        set(&mut v, pointer, json!(wrong));
+        bad(&v);
+    }
+    let mut v = accepted_demo();
+    set(&mut v, "/debts/0/op", json!(20));
+    prep(&v).unwrap();
+    for list in ["/edit/cats", "/edit/who", "/edit/tag_cats", "/edit/tags"] {
+        let mut v = accepted_demo();
+        let one = v.pointer(list).unwrap()[0].clone();
+        set(&mut v, list, Value::Array(vec![one; 501]));
+        assert!(bad(&v).contains(&list[1..].replace('/', ".")), "{list}");
+    }
+}
+
+#[test]
+fn copy_from_a_mac_without_edits_still_opens() {
+    let mut v = demo();
+    key(&mut v, "", "edit", None);
+    for list in ["subs", "finds", "subs_off"] {
+        for r in v[list].as_array_mut().unwrap() {
+            r.as_object_mut().unwrap().remove("mark");
+        }
+    }
+    for list in ["debts", "debts_back"] {
+        for d in v[list].as_array_mut().unwrap() {
+            d.as_object_mut().unwrap().remove("key");
+            d.as_object_mut().unwrap().remove("op");
+        }
+    }
+    let got = read(v.to_string().as_bytes()).unwrap();
+    assert!(got.edit.is_none());
+    assert!(got.subs.iter().all(|r| r.mark.is_none()));
+    assert!(got.debts.iter().all(|d| d.key.is_none() && d.op.is_none()));
 }
 
 #[test]

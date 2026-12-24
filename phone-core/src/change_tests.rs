@@ -116,6 +116,22 @@ fn all_changes() -> Vec<Change> {
             key: MARK.into(),
             live: true,
         }),
+        Change::SubscriptionFind(crate::FindAnswer {
+            key: MARK.into(),
+            mine: true,
+        }),
+        Change::SubscriptionSave(crate::edit_tests::new_sub()),
+        Change::OpCategory(crate::edit_tests::category()),
+        Change::OpNote(crate::edit_tests::note()),
+        Change::OpTag(crate::edit_tests::tag()),
+        Change::OpRefund(crate::edit_tests::refund()),
+        Change::DebtAdd(crate::edit_tests::debt()),
+        Change::DebtBack(crate::DebtBack {
+            key: MARK.into(),
+            back: true,
+        }),
+        Change::CashAdd(crate::edit_tests::cash()),
+        Change::BankSync {},
         Change::Undo {
             of: "ab".repeat(16),
         },
@@ -154,6 +170,7 @@ fn receipt() -> Receipt {
         invoice: Some("INV-002".into()),
         total: Some(498.2),
         ccy: Some(Ccy::Usd),
+        count: Some(12),
     }
 }
 
@@ -738,6 +755,16 @@ fn json_names() {
             "invoice_doc",
             "subscription_restore",
             "subscription_off",
+            "subscription_find",
+            "subscription_save",
+            "op_category",
+            "op_note",
+            "op_tag",
+            "op_refund",
+            "debt_add",
+            "debt_back",
+            "cash_add",
+            "bank_sync",
             "undo"
         ]
     );
