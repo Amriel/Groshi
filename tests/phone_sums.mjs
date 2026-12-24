@@ -337,9 +337,14 @@ try {
   await page.evaluate(() => {
     SUBS_ON[subsCandidates()[0].key] = {};
     const day = n => { const d = new Date(); d.setDate(d.getDate() + n); return isoLocal(d); };
-    const add = (key, merchant, amount, period, ago) => SUBS_MAN.push({key, merchant, amount, ccy: 'UAH', period, last: day(-ago)});
+    const add = (key, merchant, amount, period, ago, txIds = []) => SUBS_MAN.push({key, merchant, amount, ccy: 'UAH', period, last: day(-ago), txIds});
     add('man:3', 'Домен сайту', 498, 'year', 90);
-    add('man:4', 'Журнал', 120, 'month', 200);
+    /* Зупинена — та, чиї списання апка бачила й перестала бачити. Без жодної
+       операції (готівка) підписка активна, доки її не вимкнуть. */
+    const paid = [260, 230, 200].map(n => ({id: 'ph_mag' + n, date: day(-n), time: '09:00', merchant: 'Журнал', amount: 120, dir: 'expense',
+      cat: 'Підписки', sub: 'Підписки', mcc: '', conf: 'mono', balance: 50000, account: 'Чорна картка', acctype: 'black'}));
+    TX.push(...paid); invalidate(); dpInvalidate();
+    add('man:4', 'Журнал', 120, 'month', 200, paid.map(t => t.id));
     add('man:5', 'Сховище А', 30, 'month', 3);
     add('man:5', 'Сховище Б', 45, 'week', 2);
     invalidateSubs();

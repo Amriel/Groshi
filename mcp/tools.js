@@ -284,7 +284,8 @@ T.groshi_status = {
     if (inv && inv.fetched) L.push(`  IBKR: ${ago(inv.fetched.ibkr)} · Binance: ${inv.fetched.binance ? ago(inv.fetched.binance) : 'не підключено'}`);
     L.push(`Котирування: ${Object.keys(q.quotes).length} тікерів, оновлені ${ago(q.fetched)}`);
     L.push(`Знімки капіталу: ${nw.length}${nw.length ? ` (з ${nw[0].date})` : ''}`);
-    L.push(`Підписки: ${(st.subsMan || []).length} вручну + ${Object.keys(st.subsOn || {}).length} підтверджених`);
+    const subsOff = new Set(st.subsOff || []);
+    L.push(`Підписки: ${(st.subsMan || []).filter(m => !subsOff.has(m.key)).length} вручну + ${Object.keys(st.subsOn || {}).filter(k => !subsOff.has(k)).length} підтверджених`);
     const s = snap();
     L.push(`Знімок апки: ${s ? `побудовано ${ago(Date.parse(s.built) / 1000)}, операції до ${s.dmax}` + (snapWarn(s) ? ' ⚠ застарів' : '')
       : 'немає — відкрийте десктопну апку, щоб цифри збігались із нею'}`);
@@ -920,7 +921,10 @@ T.subscriptions = {
       return warn + L.join('\n');
     }
     const st = state();
-    const man = st.subsMan || [], on = st.subsOn || {};
+    /* Вимкнена підписка лишається в стані з правками, щоб її можна було повернути. */
+    const off = new Set(st.subsOff || []);
+    const man = (st.subsMan || []).filter(m => !off.has(m.key));
+    const on = Object.fromEntries(Object.entries(st.subsOn || {}).filter(([k]) => !off.has(k)));
     const PD = { week: 7, '2weeks': 14, month: 30.4375, quarter: 91.31, half: 182.62, year: 365.25 };
     const list = man.map(m => ({ ...m, src: 'вручну' }));
     for (const [k, v] of Object.entries(on)) {

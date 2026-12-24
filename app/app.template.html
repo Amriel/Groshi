@@ -1305,6 +1305,7 @@ nav.tabs button .ic-more,nav.tabs button .nl.nl-more{display:none}
 .subwhen{font-size:12.5px;min-width:112px;font-variant-numeric:tabular-nums;text-align:right;color:var(--text-dim)}
 .subrow.soon .subwhen{color:var(--warn)}
 .subrow.off .subwhen{color:var(--text-mute)}
+.subwhen .btn{margin-top:4px}
 .subwhen em{font-style:normal;display:block;font-size:var(--fs-xs);opacity:.75}
 .subrow .amt{font-family:var(--font-display);font-variant-numeric:tabular-nums;font-weight:700;
   min-width:86px;text-align:right;white-space:nowrap}
@@ -2506,6 +2507,10 @@ svg.sprite{position:absolute;width:0;height:0}
         </div>
       </div>
       <datalist id="merchlist"></datalist>
+    </details>
+    <details class="subadd" id="subOffBox" hidden>
+      <summary><span>Вимкнені · <span id="subOffN"></span></span></summary>
+      <div class="subaddbox" id="subOff"></div>
     </details>
   </div>
 
@@ -4039,10 +4044,10 @@ function calEvents(ym, mine = subsMine()){
   for(const s of mine){
     if(!s.live) continue;
     let d = s.last, guard = 0;
-    while(d && d.slice(0,7) <= ym && guard++ < 60){
+    while(d && d.slice(0,7) <= ym && guard++ < 600){   // тижнева без операцій роками йде від однієї дати
       // nofx: валютна підписка без курсу лишає стару гривню, і на телефоні її
       // не відрізнити від справжньої суми.
-      if(inM(d)) ev.push({ date:d, kind:'sub', text:s.merchant, name:s.merchant, amount:s.amount, sign:-1,
+      if(inM(d) && !(d === s.last && d > todayISO())) ev.push({ date:d, kind:'sub', text:s.merchant, name:s.merchant, amount:s.amount, sign:-1,
         nofx: subNoFx(s) });
       const nx = stepFwd(s.period, d);
       if(nx <= d) break;                       // страховка від застрягання
@@ -4963,7 +4968,7 @@ async function linkTxToSub(id){
   if(pick === '__new'){ await subNewFromTx(t); return; }
   const s = mine.find(x=>x.key===pick); if(!s) return;
   const ids = subTxIds(s);
-  if(!ids.includes(id)) setSubTx(s.key, [...ids, id]);
+  if(!ids.includes(id)) subLinkTx(s, id);
   renderTx();
 }
 
@@ -4994,7 +4999,7 @@ addEventListener('click', async e=>{
   if(d.unlink !== undefined){
     const t = TX.find(x=>x.id===d.unlink), s = t && subOfTx(t);
     if(!s) return;
-    setSubTx(s.key, subTxIds(s).filter(x=>x!==d.unlink));
+    subUnlinkTx(s, d.unlink);
     afterCardChange();
     return;
   }
@@ -5603,6 +5608,7 @@ function detectSubs(){
     }
   }
   keepStoredKeys(found);
+  addStoredSubs(found);
   return found.sort((a,b)=> b.amount*perOf(a.period).d - a.amount*perOf(b.period).d);
 }
 /* Ключ містить суму, тож подорожчання міняло його, і підтверджена підписка
@@ -5624,6 +5630,47 @@ function keepStoredKeys(found){
   }
 }
 const subKey = (m,a) => m+'|'+Math.round(a/10)*10;
+const subKeyParts = k => { const i = k.lastIndexOf('|'); return {merchant:k.slice(0,i), amount:+k.slice(i+1) || 0}; };
+
+/* Період ряду з паузами: діра понад три періоди не рахується, решта
+   проміжків судить як завжди. Лише для вже збережених підписок — пошукові
+   нових така поблажка дала б випадкові покупки замість підписок. */
+function fitWithPauses(dates){
+  let best = null;
+  for(const p of SUB_PERIODS){
+    let err = 0, n = 0;
+    for(let i=1;i<dates.length;i++){
+      const gap = dates[i]-dates[i-1], k = Math.max(1, Math.round(gap/p.d));
+      if(k>3) continue;
+      err += Math.abs(gap - k*p.d)/p.d; n++;
+    }
+    if(n && (!best || err/n < best.err)) best = {per:p.k, err:err/n};
+  }
+  return best && best.err <= 0.17 ? best.per : null;
+}
+/* Те, що людина вже підтвердила чи вимкнула, пошук губити не має права.
+   Підписку скасували навесні й поновили восени — діра довша за три періоди,
+   fitPeriod() відкидав увесь ряд, і підписка мовчки зникала саме тоді, коли
+   знову почала списуватись. Такі ряди збираємо зі збереженого ключа. */
+function addStoredSubs(found){
+  const have = new Set(found.map(s=>s.key)), used = new Set(found.flatMap(s=>s.ids));
+  for(const key of new Set([...Object.keys(SUBS_ON), ...SUBS_OFF])){
+    if(have.has(key) || key.startsWith('man:')) continue;
+    const {merchant, amount} = subKeyParts(key);
+    /* Сума в ключі округлена до десятка, звідси ±5 до звичних меж кластера. */
+    const lo = (amount-5)*0.8, hi = (amount+5)*1.22;
+    const list = TX.filter(t=> t.dir==='expense' && !t.internal && !used.has(t.id)
+        && (t.merchant||'').trim()===merchant && Math.abs(t.amount)>=lo && Math.abs(t.amount)<=hi)
+      .sort((a,b)=> a.date<b.date ? -1 : 1);
+    if(!list.length) continue;
+    const dates = [...new Set(list.map(t=>dnum(t.date)))], amts = list.map(t=>Math.abs(t.amount));
+    const lo1 = Math.min(...amts), hi1 = Math.max(...amts);
+    list.forEach(t=>used.add(t.id));
+    found.push({ key, merchant, amount:amts[amts.length-1], period:fitWithPauses(dates) || 'month',
+      lo:lo1, hi:hi1, ids:list.map(t=>t.id), n:dates.length, err:0, skips:0, spread:(hi1-lo1)/med(amts),
+      last:dstr(dates[dates.length-1]), first:dstr(dates[0]), cat:catOf(list[list.length-1]), conf:'низька' });
+  }
+}
 
 /* Наступне списання: від останнього кроками періоду вперед, поки не
    перевалить за сьогодні. Для місячних тримаємо число місяця. */
@@ -5632,7 +5679,9 @@ function nextCharge(s){
   let d = dnum(s.last);
   const dom = new Date(dnum(s.last)*864e5).getUTCDate();
   let guard=0;
-  while(d <= t && guard++ < 400){
+  /* Крок є завжди: дата наступного, вписана далі ніж за період уперед, дає
+     `last` у майбутньому, і без кроку він сам показувався б «наступним». */
+  do {
     if(s.period==='month'||s.period==='quarter'||s.period==='half'||s.period==='year'){
       const step = {month:1,quarter:3,half:6,year:12}[s.period];
       const c = new Date(d*864e5);
@@ -5640,7 +5689,7 @@ function nextCharge(s){
       const last = new Date(Date.UTC(y, mo+1, 0)).getUTCDate();
       d = Date.UTC(y, mo, Math.min(dom, last))/864e5;
     } else d += P;
-  }
+  } while(d <= t && ++guard < 400);
   return dstr(Math.round(d));
 }
 const daysTo = iso => Math.round(dnum(iso) - dnum(todayISO()));
@@ -5674,7 +5723,7 @@ function gradeSubs(list){
     /* Регулярний переказ людині чи зняття готівки — теж рівний ряд,
        але сервісу за ним немає. Лишаємо в списку, лише не пропонуємо. */
     if(/Перекази|Готівка|Між рахунками/i.test(s.cat||'')) s.conf = 'низька';
-    s.why = `${s.n} списань · крок ${Math.round(perOf(s.period).d)} дн.`
+    s.why = `${plural(s.n, 'списання', 'списання', 'списань')} · крок ${Math.round(perOf(s.period).d)} дн.`
           + (s.spread>0.01 ? ` · розкид ${(s.spread*100).toFixed(0)}%` : ' · сума не змінюється')
           + (s.skips ? ` · пропусків ${s.skips}` : '');
   }
@@ -5683,7 +5732,10 @@ function gradeSubs(list){
 
 /* ── стан ── */
 let SUBS_ON  = store.get('subsOn', {});          // підтверджені: key -> правки
-let SUBS_OFF = new Set(store.get('subsOff', [])); // «це не підписка»
+/* Вимкнені: відхилені «Ні» й прибрані хрестиком, знайдені (мерчант|сума) і ручні
+   (man:…). Правки вимкненої лишаються в SUBS_ON / SUBS_MAN, щоб повернути її
+   такою, якою була. */
+let SUBS_OFF = new Set(store.get('subsOff', []));
 let SUBS_MAN = store.get('subsMan', []);          // додані вручну
 let SUB_LEAD = store.get('subsLead', 3);          // за скільки днів нагадувати
 let SUB_SEEN = store.get('subsSeen', {});         // коли востаннє сповістили
@@ -6021,10 +6073,37 @@ function setSubNote(key, txt){
    У знайдених підписок ряд відомий із самого пошуку (ids). Ручні й
    виправлені тримають свій список у txIds — він і головніший. */
 const subTxIds = s => (s.txIds && s.txIds.length) ? s.txIds : (s.ids || []);
-function setSubTx(key, ids){
-  if(key.startsWith('man:')){ const m = SUBS_MAN.find(x=>x.key===key); if(m) m.txIds = ids; }
-  else SUBS_ON[key] = Object.assign({}, SUBS_ON[key], {txIds:ids});
+/* noTx — відвʼязане руками. Без цього списку операція чіплялася б назад:
+   нові списання підписка підбирає сама (subChain). */
+function setSubTx(key, ids, noTx){
+  const patch = {txIds:ids, noTx};
+  if(key.startsWith('man:')){ const m = SUBS_MAN.find(x=>x.key===key); if(m) Object.assign(m, patch); }
+  else SUBS_ON[key] = Object.assign({}, SUBS_ON[key], patch);
   saveSubs();
+}
+const subLinkTx = (s, id) => setSubTx(s.key, [...new Set([...subTxIds(s), id])], (s.noTx||[]).filter(x=>x!==id));
+const subUnlinkTx = (s, id) => setSubTx(s.key, subTxIds(s).filter(x=>x!==id), [...new Set([...(s.noTx||[]), id])]);
+/* Список привʼязаного руками сам не ріс: підписка, створена з операції,
+   через півтора місяця ставала «зупиненою», хоча гроші йшли, а її ж нові
+   списання апка пропонувала як ще одну підписку. Продовжуємо ряд від
+   останнього привʼязаного: той самий мерчант, схожа сума (межі кластера) і
+   не раніше 0,6 періоду — інакше чіплялася б друга покупка того ж місяця.
+   `taken` — операції інших підписок. */
+function subChain(s, byId, taken){
+  const no = new Set(s.noTx || []), out = subTxIds(s).filter(id=>!no.has(id));
+  if(!s.txIds || !s.txIds.length) return out;    // знайдений ряд оновлює сам пошук
+  const own = out.map(id=>byId.get(id)).filter(Boolean);
+  if(!own.length) return out;
+  const names = new Set(own.map(t=>(t.merchant||'').trim())), step = perOf(s.period).d*0.6;
+  let last = own.reduce((a,t)=> t.date > a.date ? t : a);
+  const next = TX.filter(t=> t.dir==='expense' && !t.internal && t.date > last.date && !no.has(t.id)
+    && names.has((t.merchant||'').trim())).sort((a,b)=> a.date < b.date ? -1 : 1);
+  for(const t of next){
+    const a = Math.abs(t.amount), b = Math.abs(last.amount);
+    if(taken.has(t.id) || a < b*0.8 || a > b*1.22 || dnum(t.date)-dnum(last.date) < step) continue;
+    out.push(t.id); taken.add(t.id); last = t;
+  }
+  return out;
 }
 /* ── редагування підписки ──
    Знайдена автоматично теж редагується: правки лягають ПОВЕРХ
@@ -6070,8 +6149,9 @@ async function subEdit(key){
    а не 30 днів, і розбіжні копії давали б різні «наступні». */
 function subLastFromNext(per, next){
   const step = {month:1,quarter:3,half:6,year:12}[per];
-  if(step){ const c = new Date(dnum(next)*864e5);
-    return dstr(Date.UTC(c.getUTCFullYear(), c.getUTCMonth()-step, c.getUTCDate())/864e5); }
+  if(step){ const c = new Date(dnum(next)*864e5), y = c.getUTCFullYear(), mo = c.getUTCMonth()-step;
+    // Без обрізання 31 березня мінус місяць ставало 3 березня: лютий коротший.
+    return dstr(Date.UTC(y, mo, Math.min(c.getUTCDate(), new Date(Date.UTC(y, mo+1, 0)).getUTCDate()))/864e5); }
   return dstr(dnum(next) - perOf(per).d);
 }
 /* Дата з форми: приймається і 02.10.2026 — людям так звичніше писати. */
@@ -6137,13 +6217,26 @@ let _det = null;
 const detected = () => _det || (_det = gradeSubs(detectSubs()));
 const invalidateSubs = () => { _det = null; _txSub = null; };
 
-function subsMine(){
-  const out = [];
+/* Усі, про які людина вже щось сказала: і свої, і вимкнені (`off`). Ряди
+   вимкнених теж рахуються — інакше їхні операції одразу пропонувались би
+   в «Схоже на підписки». */
+function subsAll(){
+  const out = [], seen = new Set();
   for(const s of detected()){
-    if(SUBS_OFF.has(s.key) || !SUBS_ON[s.key]) continue;
-    out.push({...s, ...SUBS_ON[s.key], key:s.key, confirmed:true});
+    const off = SUBS_OFF.has(s.key);
+    if(!off && !SUBS_ON[s.key]) continue;
+    seen.add(s.key);
+    out.push({...s, ...SUBS_ON[s.key], key:s.key, confirmed:true, off});
   }
-  for(const m of SUBS_MAN) out.push({...m, confirmed:true, manual:true, conf:'вручну', why:'додано вручну'});
+  /* Ключ, за яким операцій уже немає: видно його назву, суму й те, що людина
+     вписала сама. Без дати списання «живим» він бути не може. */
+  for(const key of new Set([...Object.keys(SUBS_ON), ...SUBS_OFF])){
+    if(seen.has(key) || key.startsWith('man:')) continue;
+    const off = SUBS_OFF.has(key), s = {period:'month', cat:'', ids:[], ...subKeyParts(key), ...SUBS_ON[key]};
+    if(off || s.last) out.push({...s, key, confirmed:true, off});
+  }
+  for(const m of SUBS_MAN) out.push({...m, confirmed:true, manual:true, conf:'вручну', why:'додано вручну', off:SUBS_OFF.has(m.key)});
+  const byId = new Map(TX.map(t=>[t.id, t])), taken = new Set(out.flatMap(subTxIds));
   return out.map(s=>{
     /* Підписка у валюті: зберігаємо суму В ВАЛЮТІ (famt), а amount —
        завжди в гривні за СЬОГОДНІШНІМ курсом. Приклад:
@@ -6157,18 +6250,66 @@ function subsMine(){
     /* Дата останнього списання підтягується з привʼязаних операцій:
        відредагована вручну підписка інакше «застигала» на вписаній
        даті й через 1.6 періоду ставала «зупиненою», хоча гроші йдуть. */
-    const ids = subTxIds(s);
+    const ids = subChain(s, byId, taken);
+    s = {...s, ids, txIds: ids};
     if(ids.length){
       let mx = '';
-      for(const id of ids){ const t = TX.find(v=>v.id===id); if(t && t.date > mx) mx = t.date; }
+      for(const id of ids){ const t = byId.get(id); if(t && t.date > mx) mx = t.date; }
       if(mx && mx > (s.last||'')) s = {...s, last: mx};
     }
-    return {...s, next:nextCharge(s), live:isLive(s)};
+    if(!s.last) return {...s, last:'', next:'', live:false};
+    /* Готівка, оренда, хостинг із чужої картки: операцій апка не побачить
+       ніколи, тож мовчання нічого не означає. Така активна, доки її не
+       вимкнули, — раніше вона «зупинялась» через півтора періоду. */
+    return {...s, next:nextCharge(s), live:(!!s.manual && !ids.length) || isLive(s)};
   }).sort((a,b)=> a.next < b.next ? -1 : 1);
 }
-const subsCandidates = () => detected()
-  .filter(s=> !SUBS_ON[s.key] && !SUBS_OFF.has(s.key) && s.conf!=='низька' && isLive(s))
-  .map(s=>({...s, next:nextCharge(s)}));
+function subsMine(){ return subsAll().filter(s=>!s.off); }
+function subsOffList(){ return subsAll().filter(s=>s.off).sort((a,b)=> a.merchant.localeCompare(b.merchant, 'uk')); }
+function subsCandidates(){
+  /* Списання, які вже належать своїй чи вимкненій підписці, — не нова підписка. */
+  const known = new Set(subsAll().flatMap(subTxIds));
+  return detected()
+    .filter(s=> !SUBS_ON[s.key] && !SUBS_OFF.has(s.key) && s.conf!=='низька' && isLive(s) && !s.ids.some(id=>known.has(id)))
+    .map(s=>({...s, next:nextCharge(s)}));
+}
+/* Вимкнути — не видалити: правки, примітка й привʼязані операції лишаються.
+   «Ні» у знайдених — та сама дія. */
+function subOff(key){
+  const s = subsAll().find(x=>x.key===key) || detected().find(x=>x.key===key); if(!s) return;
+  SUBS_OFF.add(key); saveSubs(); renderSubs();
+  appToast(`«${s.merchant}» вимкнено · повернути можна в «Вимкнені»`);
+}
+/* Повернути вимкнену чи зупинену. Якщо списання й так свіжі, питати нема
+   чого; інакше потрібна дата наступного — без неї підписка повернулась би
+   одразу «зупиненою» й поза сумою місяця. */
+async function subRestore(key){
+  const s = subsAll().find(x=>x.key===key); if(!s) return;
+  let last = null;
+  if(!s.live){
+    const r = await uiAsk({ title:'Відновити підписку', ok:'Відновити',
+      text:`${s.merchant} · ${money(s.amount)} · ${perOf(s.period).n}`,
+      fields:[{key:'next', label:'Наступне списання', value:s.next || todayISO(),
+        live: v => { const d = parseDateUA(v);
+          return !d ? '<b>Дата — ДД.ММ.РРРР, напр. 22.12.2026.</b>' : d < todayISO() ? '<b>Ця дата вже минула.</b>' : ''; },
+        check: v => { const d = parseDateUA(v); return !!d && d >= todayISO(); }}]});
+    if(!r) return;
+    last = subLastFromNext(s.period, parseDateUA(r.next));
+  }
+  SUBS_OFF.delete(key);
+  if(key.startsWith('man:')){ const m = SUBS_MAN.find(x=>x.key===key); if(m && last) m.last = last; }
+  else SUBS_ON[key] = Object.assign({}, SUBS_ON[key], last ? {last} : {});
+  saveSubs(); renderSubs();
+  appToast(`«${s.merchant}» знову серед ваших підписок`);
+}
+/* Назавжди — лише додану вручну: знайдену апка збере з операцій знову. */
+async function subKill(key){
+  const s = SUBS_MAN.find(x=>x.key===key); if(!s) return;
+  if(!await uiConfirm({title:'Видалити підписку?',
+      text:`${s.merchant} · ${money(s.amount)}. Зникне разом із приміткою; операції лишаться.`})) return;
+  SUBS_MAN = SUBS_MAN.filter(m=>m.key!==key); SUBS_OFF.delete(key);
+  saveSubs(); renderSubs();
+}
 
 /* «Я знаю про це списання»: галочка ховає нагадування рівно до ЦІЄЇ
    дати списання. Коли підписка перекотиться на наступну дату — банер і
@@ -6254,8 +6395,8 @@ const dueLabel = d => d<0 ? `${-d} дн. тому` : d===0 ? 'сьогодні' 
 const dmy = iso => { const [y,m,d]=iso.split('-'); return `${d}.${m}`; };
 
 function subRow(s, kind){
-  const live = s.live !== undefined ? s.live : isLive(s);
-  const d = daysTo(s.next), soon = live && d>=0 && d<=SUB_LEAD;
+  const live = kind!=='off' && (s.live !== undefined ? s.live : isLive(s));
+  const d = live ? daysTo(s.next) : 0, soon = live && d>=0 && d<=SUB_LEAD;
   const ids = subTxIds(s);
   const note = (s.note||'').trim();
   return `<div class="row subrow${soon?' soon':''}${live?'':' off'}">
@@ -6267,7 +6408,9 @@ function subRow(s, kind){
           data-tip="Натисніть, щоб змінити"><i>✎</i>${note ? esc(note) : 'додати примітку'}</span>` : ''}
     </div>
     <div class="subwhen">
-      ${live ? `${dmy(s.next)} <em>${dueLabel(d)}</em>` : '<em>зупинена</em>'}
+      ${kind==='off' ? `<em>${s.last ? 'останнє ' + dmyFull(s.last) : 'вимкнена'}</em>`
+      : live ? `${dmy(s.next)} <em>${dueLabel(d)}</em>`
+      : `<em>зупинена</em><button class="btn sm" data-subresume="${esc(s.key)}">Відновити</button>`}
     </div>
     <span class="amt">${money(s.amount)}${s.ccy && s.ccy!=='UAH' && s.famt
       ? `<span class="muted subfx">${fmt2(s.famt)} ${sgn(s.ccy)}</span>` : ''}</span>
@@ -6276,7 +6419,10 @@ function subRow(s, kind){
       ${kind==='mine'
         ? `<button class="btn sm" data-subopen="${esc(s.key)}">Операції${ids.length?` · ${ids.length}`:''}</button>
            <button class="btn sm ghost" data-subedit="${esc(s.key)}" data-tip="Змінити суму, період, дату" aria-label="Змінити підписку">✎</button>
-           <button class="btn sm ghost" data-subdel="${esc(s.key)}" data-tip="Прибрати зі списку" aria-label="Прибрати зі списку">✕</button>`
+           <button class="btn sm ghost" data-subdel="${esc(s.key)}" data-tip="Вимкнути — можна повернути у «Вимкнені»" aria-label="Вимкнути підписку">✕</button>`
+      : kind==='off'
+        ? `<button class="btn sm" data-subon="${esc(s.key)}">Відновити</button>${s.manual
+            ? `<button class="btn sm ghost" data-subkill="${esc(s.key)}">Видалити</button>` : ''}`
         : `<span class="tag">${esc(s.conf)}</span>
            <button class="btn sm" data-subyes="${esc(s.key)}">Це підписка</button>
            <button class="btn sm ghost" data-subno="${esc(s.key)}">Ні</button>`}
@@ -6307,9 +6453,14 @@ function renderSubs(){
     ? mine.map(s=>subRow(s,'mine')).join('')
     : `<p class="muted">Ще нічого не підтверджено. Нижче — те, що апка знайшла сама: натисніть «Це підписка».</p>`;
 
+  const offs = subsOffList();
+  el('subOffBox').hidden = !offs.length;
+  el('subOffN').textContent = offs.length;
+  el('subOff').innerHTML = offs.map(s=>subRow(s,'off')).join('');
+
   el('subFound').innerHTML = cand.length
     ? cand.map(s=>subRow(s,'cand')).join('')
-    : `<p class="muted">Нових кандидатів немає — усе або підтверджено, або відхилено.</p>`;
+    : `<p class="muted">Нових кандидатів немає — усе або підтверджено, або вимкнено.</p>`;
   el('subFoundCount').textContent = cand.length ? `знайдено ${cand.length}` : '';
 
   el('subLead').value = SUB_LEAD;
@@ -6341,11 +6492,10 @@ function renderSubs(){
   }
 
   el('subMine').querySelectorAll('[data-subedit]').forEach(b=>b.onclick=()=>subEdit(b.dataset.subedit));
-  el('subMine').querySelectorAll('[data-subdel]').forEach(b=>b.onclick=()=>{
-    const k=b.dataset.subdel;
-    if(k.startsWith('man:')) SUBS_MAN = SUBS_MAN.filter(m=>m.key!==k);
-    else { delete SUBS_ON[k]; SUBS_OFF.add(k); }
-    saveSubs(); renderSubs(); });
+  el('subMine').querySelectorAll('[data-subdel]').forEach(b=>b.onclick=()=>subOff(b.dataset.subdel));
+  el('subMine').querySelectorAll('[data-subresume]').forEach(b=>b.onclick=()=>subRestore(b.dataset.subresume));
+  el('subOff').querySelectorAll('[data-subon]').forEach(b=>b.onclick=()=>subRestore(b.dataset.subon));
+  el('subOff').querySelectorAll('[data-subkill]').forEach(b=>b.onclick=()=>subKill(b.dataset.subkill));
   /* «Операції» ведуть саме на привʼязаний ряд. Якщо звʼязку ще немає
      (стара підтверджена підписка) — лишається пошук за назвою. */
   el('subMine').querySelectorAll('[data-subopen]').forEach(b=>b.onclick=()=>{
@@ -6365,8 +6515,7 @@ function renderSubs(){
   });
   el('subFound').querySelectorAll('[data-subyes]').forEach(b=>b.onclick=()=>{
     SUBS_ON[b.dataset.subyes]={}; saveSubs(); renderSubs(); });
-  el('subFound').querySelectorAll('[data-subno]').forEach(b=>b.onclick=()=>{
-    SUBS_OFF.add(b.dataset.subno); saveSubs(); renderSubs(); });
+  el('subFound').querySelectorAll('[data-subno]').forEach(b=>b.onclick=()=>subOff(b.dataset.subno));
 }
 
 

@@ -38,7 +38,9 @@ const raw = {
     {id: 'm3', time: sec(prev) + 120, amount: -1000000, operationAmount: -1000000, currencyCode: 980, description: 'На ФОП', mcc: 4829, counterIban: OWN, balance: 80000},
   ]},
 };
-const state = {clientsDB: {'ТОВ "Альфа Груп"': {name: 'ТОВ "Альфа Груп"', reg: '12345678'}}, fopCfg: {accs: ['Приват ФОП']}};
+const state = {clientsDB: {'ТОВ "Альфа Груп"': {name: 'ТОВ "Альфа Груп"', reg: '12345678'}}, fopCfg: {accs: ['Приват ФОП']},
+  subsMan: [{key: 'man:1', merchant: 'Діюча', amount: 200, period: 'month'}, {key: 'man:2', merchant: 'Вимкнена', amount: 900, period: 'month'}],
+  subsOn: {'Знайдена|100': {amount: 100, period: 'month'}, 'Прибрана|700': {amount: 700, period: 'month'}}, subsOff: ['man:2', 'Прибрана|700']};
 // Шість повних місяців перед поточним (з нульовими) + неповний поточний: середнє
 // money_flow мусить іти за шістьма повними, як у зведенні, а не за п'ятьма.
 const fullYms = [6, 5, 4, 3, 2].map(k => iso(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - k, 10))).slice(0, 7));
@@ -148,6 +150,11 @@ const mf0 = await call(none, 'money_flow');
 has(mf0, '⚠ Знімка апки немає', 'без знімка');
 has(mf0, `${ym}: +0 / −3 000`, 'без знімка перекази собі не витрати');
 has(await call(none, 'transactions', {query: 'Сільпо'}), 'Продукти', 'без знімка категорія з t.cat');
+// Вимкнені лишаються в стані з правками, щоб їх можна було повернути, — але це вже не підписки.
+const su0 = await call(none, 'subscriptions');
+has(su0, 'Діюча', 'без знімка: своя підписка'); has(su0, 'Разом: 300 ₴/міс', 'без знімка: сума без вимкнених');
+hasnt(su0, 'Вимкнена', 'без знімка: вимкнена ручна'); hasnt(su0, 'Прибрана', 'без знімка: вимкнена знайдена');
+has(await call(none, 'groshi_status'), 'Підписки: 1 вручну + 1 підтверджених', 'groshi_status: без вимкнених');
 
 // GROSHI_PSEUDO: назва клієнта в примітці прихована
 const tp = await call(fresh, 'transactions', {category: 'Перекази'}, true);
