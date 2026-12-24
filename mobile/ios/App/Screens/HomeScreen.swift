@@ -149,6 +149,8 @@ private struct HomeContent: View {
     }
 
     private func openOp(_ row: OpRow) {
+        // «Операцію видалено» з попередньої картки читалося б тут про цю.
+        model.desk?.dismissNotice()
         model.presentOp(row.id, in: ledger, periods: periods, tab: $tab)
     }
 

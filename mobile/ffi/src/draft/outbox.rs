@@ -34,6 +34,8 @@ pub(crate) enum Slot {
     NewDebt,
     Cash,
     NewSubscription,
+    /// Номер операції.
+    Delete(String),
 }
 
 impl Slot {
@@ -53,6 +55,7 @@ impl Slot {
             Slot::NewDebt => 11,
             Slot::Cash => 12,
             Slot::NewSubscription => 13,
+            Slot::Delete(_) => 14,
         }
     }
 
@@ -67,7 +70,8 @@ impl Slot {
             | Slot::Note(t)
             | Slot::Tag(t)
             | Slot::Refund(t)
-            | Slot::Debt(t) => t,
+            | Slot::Debt(t)
+            | Slot::Delete(t) => t,
             Slot::Undo | Slot::NewDebt | Slot::Cash | Slot::NewSubscription => "",
         }
     }
@@ -88,6 +92,7 @@ impl Slot {
             11 => Slot::NewDebt,
             12 => Slot::Cash,
             13 => Slot::NewSubscription,
+            14 => Slot::Delete(target),
             _ => return None,
         })
     }
@@ -126,6 +131,8 @@ pub(crate) struct Pending {
     pub shown: Option<[f64; 3]>,
     /// Рядки чернетки в порядку команди.
     pub uids: Vec<u32>,
+    /// Назва того, чого після команди у знімку вже не буде.
+    pub name: Option<String>,
 }
 
 /// Де на екранах живе те, що міняє команда.
@@ -140,6 +147,7 @@ pub(crate) fn place(change: &Change) -> UndoPlace {
         | Change::OpTag(_)
         | Change::OpRefund(_)
         | Change::CashAdd(_)
+        | Change::OpDelete { .. }
         | Change::BankSync {} => UndoPlace::Operations,
         Change::DebtAdd(_) | Change::DebtBack(_) => UndoPlace::Debts,
         Change::ProjectSave(_)
@@ -175,6 +183,7 @@ fn about(change: &Change) -> String {
         Change::DebtBack(d) if d.back => "Борг повернуто".into(),
         Change::DebtBack(_) => "Борг знову неповернутий".into(),
         Change::CashAdd(c) => format!("Операція «{}»", c.name),
+        Change::OpDelete { .. } => "Видалення операції".into(),
         Change::BankSync {} => "Оновлення банку".into(),
         Change::Undo { .. } => "Скасування зміни".into(),
     }
@@ -183,6 +192,7 @@ fn about(change: &Change) -> String {
 impl Pending {
     /// `name` — назва проєкту, підписки чи операції: дві однакові картки не розрізнити.
     pub fn title(&self, name: &str) -> String {
+        let name = self.name.as_deref().unwrap_or(name);
         match &self.change {
             // Рахунок пізнають за номером, а не за проєктом.
             Change::InvoiceCreate(_) | Change::InvoicePaid(_) | Change::InvoiceDoc { .. } => {
@@ -222,7 +232,8 @@ pub(crate) struct Last {
 }
 
 impl Last {
-    fn of(id: [u8; 16], change: &Change, receipt: &Receipt) -> Last {
+    /// `name` — назва видаленого: у новому знімку її вже не знайти.
+    fn of(id: [u8; 16], change: &Change, receipt: &Receipt, name: Option<&str>) -> Last {
         let project = match change {
             Change::ProjectSave(p) => receipt.project.clone().or_else(|| p.id.clone()),
             Change::ProjectStatus(s) => Some(s.id.clone()),
@@ -240,13 +251,14 @@ impl Last {
             | Change::InvoiceDoc { .. }
             | Change::DebtAdd(_)
             | Change::CashAdd(_)
+            | Change::OpDelete { .. }
             | Change::BankSync {}
             | Change::Undo { .. } => None,
         };
         Last {
             id,
             project: project.unwrap_or_default(),
-            what: about(change),
+            what: named(&about(change), name.unwrap_or_default()),
             invoice: matches!(change, Change::InvoiceCreate(_)),
             place: place(change),
         }
@@ -475,6 +487,7 @@ fn done_text(change: &Change, file: bool) -> &'static str {
         Change::DebtBack(d) if d.back => "Позначено: повернули",
         Change::DebtBack(_) => "Борг знову неповернутий",
         Change::CashAdd(_) => "Операцію додано",
+        Change::OpDelete { .. } => "Операцію видалено",
         Change::BankSync {} => {
             "Mac почав оновлювати банк. Нові операції зʼявляться за кілька хвилин"
         }
@@ -540,6 +553,7 @@ impl State {
             doubt: true,
             shown,
             uids,
+            name: None,
         });
         let request = Request {
             order: Order { id, change },
@@ -615,7 +629,10 @@ impl State {
             // Прохання файла нічого не міняє: скасовувати нема чого.
             Change::InvoiceDoc { .. } | Change::BankSync {} => {}
             Change::Undo { of } => self.forget_last(of),
-            _ => self.last = Some(Last::of(id, change, &receipt)),
+            _ => {
+                let name = pending.as_ref().and_then(|p| p.name.as_deref());
+                self.last = Some(Last::of(id, change, &receipt, name));
+            }
         }
         // Набране у формі відправлене й записане; правлене вже після того — лишається.
         self.entries.retain(|e| e.sent != Some(id));
@@ -793,7 +810,15 @@ impl State {
                 }
                 told(
                     SentKind::Refused,
-                    plain(format!("Mac не прийняв поле «{}»", field_name(&field))),
+                    plain(match (&request.order.change, field.as_str()) {
+                        (Change::OpDelete { .. }, "paid") => {
+                            "Нею оплачено рахунок. Спершу зніміть з нього оплату".into()
+                        }
+                        (Change::OpDelete { .. }, _) => {
+                            "Видалити можна лише операцію, додану вручну".into()
+                        }
+                        _ => format!("Mac не прийняв поле «{}»", field_name(&field)),
+                    }),
                 )
             }
             Refusal::NotSaved | Refusal::NotReady => told(

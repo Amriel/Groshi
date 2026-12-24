@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Що можна змінити в операції: категорія, примітка, мітка, борг, повернення. Є лише тоді, коли
-/// дозволив Mac і телефон бачить операцію цілою.
+/// Що можна змінити в операції: категорія, примітка, мітка, борг, повернення; додану вручну — ще й
+/// видалити. Є лише тоді, коли дозволив Mac і телефон бачить операцію цілою.
 struct OpEdits: View {
     let model: AppModel
     let ledger: Ledger
     let edit: OpEdit
+    let title: String
     let cat: String
     let slot: UInt8
     /// Знову відкрити картку, з якої пішли у форму чи вибір.
@@ -39,6 +40,11 @@ struct OpEdits: View {
                         }
                         Rule()
                         ActionLine(title: "Повернули", on: debt.back) { setBack(desk, debt) }
+                    }
+                    if let after = edit.delete {
+                        Rule()
+                        ActionLine(title: desk.action == .delete(edit.id) ? "Видаляю…" : "Видалити операцію",
+                                   danger: true) { remove(after) }
                     }
                 }
                 .disabled(desk.action != nil)
@@ -78,6 +84,14 @@ struct OpEdits: View {
     private func setRefund(_ desk: Desk, _ on: Bool) {
         let ledger = ledger, id = edit.id
         Task { await desk.send(.refund(id)) { try $0.prepareRefund(ledger: ledger, op: id, refund: on, of: nil) } }
+    }
+
+    private func remove(_ after: String) {
+        let model = model, id = edit.id, back = back
+        model.ask("Видалити «\(title)»?", after, yes: "Видалити", no: "Лишити", danger: true, back: back) {
+            back()
+            Task { await model.deleteOp(id) }
+        }
     }
 
     private func setBack(_ desk: Desk, _ debt: OpDebtView) {
@@ -125,6 +139,17 @@ struct MoveLine: View {
 }
 
 extension AppModel {
+    /// Відмова стоїть у картці, з якої видаляли. Після «готово» картки вже нема на що дивитися, тож
+    /// на її місці — що видалено й «Скасувати».
+    func deleteOp(_ id: String) async {
+        guard let desk, let ledger else { return }
+        let card = sheet?.id
+        let sent = await desk.send(.delete(id)) { try $0.prepareDelete(ledger: ledger, op: id) }
+        // Картку вже закрили: шторка з нізвідки лякала б.
+        guard let sent, sent.kind == .done, let card, sheet?.id == card else { return }
+        presentDone(sent.message)
+    }
+
     /// За яку покупку повернули гроші: її категорія перейде й на повернення.
     func presentRefund(_ op: String, back: @escaping @MainActor () -> Void) {
         desk?.dismissNotice()

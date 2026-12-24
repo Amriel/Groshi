@@ -5057,16 +5057,22 @@ async function addManualTx(){
   TX.push(rec);
   invalidate(); invalidateSubs(); dpInvalidate(); render();
 }
+/* Одна на цю кнопку й команду з телефона. Примітку й мітку лишає: без операції їх ніде не
+   видно, а скасування з телефона повертає її разом із ними. */
+function manualCut(w, id){
+  const at = w.manualTx.findIndex(x => x.id === id);
+  if(at >= 0) w.manualTx.splice(at, 1);
+  delete w.txCats[id];
+}
 async function delManualTx(id){
   const t = TX.find(x => x.id === id);
   if(!t || !t.manual) return;
   if(!await uiConfirm({title:'Видалити операцію?',
       text:`${t.date} · ${t.merchant} · ${amt2(t.amount)}. Додана вручну, тож і зникне назавжди.`,
       ok:'Видалити'})) return;
-  MANUAL = MANUAL.filter(x => x.id !== id); saveManual();
+  manualCut({manualTx: MANUAL, txCats: TXCAT}, id); saveManual(); saveTxCats();
   const i = TX.findIndex(x => x.id === id);
   if(i >= 0) TX.splice(i, 1);
-  delete TXCAT[id]; saveTxCats();
   if(S.openRow === id) S.openRow = null;
   invalidate(); invalidateSubs(); dpInvalidate(); render();
 }
@@ -10899,7 +10905,7 @@ function phoneEdit(){
   return { cats: names(cats.keys()).map(name => ({ name, subs: names(cats.get(name)) })),
     tags: TAGS.map(([key, name]) => ({ key, name })), tag_cats: [...TAG_CATS],
     who: debtNames().filter(x => phoneName(x, 40)).slice(0, 500),
-    bank: !bank ? 'off' : MONO_BUSY ? 'busy' : 'idle' };
+    bank: !bank ? 'off' : MONO_BUSY ? 'busy' : 'idle', delete: true };
 }
 
 /* «Підписки» для телефона: свої, знайдені й вимкнені, тими самими функціями, що й екран.

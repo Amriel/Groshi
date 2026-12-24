@@ -165,7 +165,8 @@
     "tags": [{"key": "debt", "name": "борг"}, {"key": "rent", "name": "квартира"}, {"key": "family", "name": "рідним"}, {"key": "gift", "name": "подарунок"}],
     "tag_cats": ["Перекази", "Готівка"],
     "who": ["Марко", "Оля", "Тарас"],
-    "bank": "idle"
+    "bank": "idle",
+    "delete": true
   },
   "subs": [
     {"key": "a1c4e907a1c4e907", "mark": "709e4c1a709e4c1a", "name": "Інтернет вдома", "cat": "Житло", "period": "month", "amount": 350, "orig": null, "month": 350, "last": "2026-11-23", "next": "2026-12-23", "live": true, "note": null, "why": "додано вручну", "conf": null, "ops": []},

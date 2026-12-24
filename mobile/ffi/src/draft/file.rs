@@ -18,7 +18,7 @@ use super::{State, UndoPlace};
 use crate::invoice::{InvoiceCurrency, InvoiceFormat, PriceKind, SavedForm};
 
 /// Версію 1 (без питань «Порадникові») досі читаємо: там набране й черга команд.
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 
 #[derive(Default)]
 struct W(Zeroizing<Vec<u8>>);
@@ -534,6 +534,10 @@ fn w_change(w: &mut W, change: &Change) {
         }
         // У черзі не буває: лише щоб перелік був повний.
         Change::BankSync {} => w.u8(17),
+        Change::OpDelete { op } => {
+            w.u8(18);
+            w.str(op);
+        }
     }
 }
 
@@ -661,6 +665,7 @@ fn r_change(r: &mut R) -> Option<Change> {
             sub: r.opt_str()?,
         }),
         17 => Change::BankSync {},
+        18 => Change::OpDelete { op: r.str()? },
         _ => return None,
     })
 }
@@ -727,9 +732,10 @@ fn w_pending(w: &mut W, p: &Pending) {
         }
     });
     w.list(&p.uids, |w, uid| w.u32(*uid));
+    w.opt_str(p.name.as_ref());
 }
 
-fn r_pending(r: &mut R) -> Option<Pending> {
+fn r_pending(r: &mut R, version: u8) -> Option<Pending> {
     Some(Pending {
         slot: Slot::read(r.u8()?, r.str()?)?,
         id: r.array()?,
@@ -737,6 +743,7 @@ fn r_pending(r: &mut R) -> Option<Pending> {
         doubt: r.bool()?,
         shown: r.opt(|r| Some([r.f64()?, r.f64()?, r.f64()?]))?,
         uids: r.list(R::u32)?,
+        name: if version > 4 { r.opt_str()? } else { None },
     })
 }
 
@@ -795,7 +802,7 @@ pub(super) fn decode(plain: &[u8]) -> Option<State> {
     }
     let mut state = State {
         drafts: r.list(r_draft)?,
-        pending: r.list(r_pending)?,
+        pending: r.list(|r| r_pending(r, version))?,
         last: r.opt(|r| r_last(r, version))?,
         forms: r.list(r_form)?,
         ..State::default()

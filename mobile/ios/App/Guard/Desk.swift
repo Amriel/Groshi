@@ -9,12 +9,13 @@ final class Desk {
         case save(String), status, invoice, paid(String), file(String), restore(String), switchOff(String), undo,
              retry(String)
         /// Знайдена підписка; операції й борги — за їхнім `id`.
-        case find(String, mine: Bool), tag(String), refund(String), returned(String), entry(FormKind), bank
+        case find(String, mine: Bool), tag(String), refund(String), delete(String), returned(String), entry(FormKind),
+             bank
 
         /// Операція, якої стосується зміна: «Скасувати» стоїть лише в її картці.
         var op: String? {
             switch self {
-            case .tag(let id), .refund(let id): id
+            case .tag(let id), .refund(let id), .delete(let id): id
             case .entry(.opCategory(let id)), .entry(.opNote(let id)), .entry(.opDebt(let id)): id
             default: nil
             }

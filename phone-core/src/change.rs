@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use crate::edit::{
     CashAdd, DebtAdd, DebtBack, FindAnswer, OpCategory, OpNote, OpRefund, OpTag, SubscriptionDraft,
 };
+use crate::snapshot::is_id;
 use crate::Id;
 
 /// Номери проєктів і рядків дає Mac, і вони короткі; межа лише від сміття.
@@ -61,6 +62,10 @@ pub enum Change {
     DebtAdd(DebtAdd),
     DebtBack(DebtBack),
     CashAdd(CashAdd),
+    /// Видалити операцію, додану вручну. Банківську Mac відхиляє: вона повернулася б із виписки.
+    OpDelete {
+        op: String,
+    },
     /// Оновити дані банку зараз. Нічого не міняє, тож скасовувати нема чого. Дужки — щоб
     /// у JSON лишився обʼєкт, як у решти.
     BankSync {},
@@ -332,6 +337,7 @@ impl fmt::Debug for Change {
             Change::DebtAdd(_) => "DebtAdd",
             Change::DebtBack(_) => "DebtBack",
             Change::CashAdd(_) => "CashAdd",
+            Change::OpDelete { .. } => "OpDelete",
             Change::BankSync {} => "BankSync",
             Change::Undo { .. } => "Undo",
         })
@@ -392,6 +398,7 @@ impl Order {
             Change::DebtAdd(d) => d.check(),
             Change::DebtBack(d) => d.check(),
             Change::CashAdd(c) => c.check(),
+            Change::OpDelete { op } => need(is_id(op), "op"),
             Change::BankSync {} => Ok(()),
             Change::Undo { of } => hex("of", of, 32),
         }

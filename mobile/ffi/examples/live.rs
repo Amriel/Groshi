@@ -800,6 +800,30 @@ impl Live {
         self.undo()?;
         check("знову стільки ж операцій", count()? == had)?;
 
+        println!("— видалення доданої вручну");
+        self.form(
+            FormKind::Cash,
+            &[(F::Name, "Перевірка live"), (F::Amount, "1")],
+        )?;
+        let mine = |c: &OpCard| {
+            c.title == "Перевірка live" && c.edit.as_ref().is_some_and(|e| e.delete.is_some())
+        };
+        let id = self.op(mine)?.ok_or("доданої операції немає")?;
+        let delete = || self.step(self.drafts.prepare_delete(self.ledger()?, id.clone()));
+        delete()?;
+        check(
+            "операцію видалено",
+            count()? == had && self.card(&id).is_err(),
+        )?;
+        self.undo()?;
+        check("операція повернулась", self.card(&id).is_ok())?;
+        delete()?;
+        check("видалено знову", count()? == had)?;
+        let bank = |c: &OpCard| c.edit.as_ref().is_some_and(|e| e.delete.is_none());
+        let bank = self.op(bank)?.ok_or("операцій із банку немає")?;
+        let no = self.drafts.prepare_delete(self.ledger()?, bank);
+        check("банківську телефон не видаляє", no.is_err())?;
+
         println!("— банк");
         let l = self.ledger()?;
         let out = self.drafts.prepare_bank(l).map_err(|e| e.to_string())?;

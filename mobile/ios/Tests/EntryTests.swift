@@ -164,6 +164,40 @@ struct EntryTests {
         #expect(card.rows.compactMap(\.link).contains { $0 == fresh.findOp(id: pick.op) })
     }
 
+    /// Видаленої картки вже нема: на її місці — що сталося й «Скасувати», яке справді повертає.
+    @Test func deletedOperationLeavesTheWayBack() async throws {
+        let (rig, desk) = try await opened()
+        let (at, edit) = try op(rig) { $0.delete != nil }
+        rig.model.presentOp(at, in: try ledger(rig), periods: Periods(), tab: .constant(.ops))
+        await rig.model.deleteOp(edit.id)
+        #expect(rig.model.sheet?.id == "done")
+        #expect(try ledger(rig).findOp(id: edit.id) == nil)
+        rig.model.takeBack(desk)
+        while try ledger(rig).findOp(id: edit.id) == nil { await Task.yield() }
+        #expect(desk.last == .undo && desk.notice?.good == true)
+    }
+
+    /// Mac не дозволив: картка стоїть, причина в ній, операція на місці.
+    @Test func refusedDeletionStaysInTheCard() async throws {
+        let (rig, desk) = try await opened("invalid")
+        let (at, edit) = try op(rig) { $0.delete != nil }
+        rig.model.presentOp(at, in: try ledger(rig), periods: Periods(), tab: .constant(.ops))
+        let card = rig.model.sheet?.id
+        await rig.model.deleteOp(edit.id)
+        #expect(rig.model.sheet?.id == card)
+        #expect(desk.notice?.good == false)
+        #expect(try ledger(rig).findOp(id: edit.id) == at)
+    }
+
+    /// Поки команда летіла, картку закрили: нової шторки не буде, а операції вже нема.
+    @Test func deletingWithTheCardClosedShowsNothing() async throws {
+        let (rig, _) = try await opened()
+        let (_, edit) = try op(rig) { $0.delete != nil }
+        await rig.model.deleteOp(edit.id)
+        #expect(rig.model.sheet == nil)
+        #expect(try ledger(rig).findOp(id: edit.id) == nil)
+    }
+
     /// Mac ходить у банк хвилинами: апка сама перепитує й сама ж перестає.
     @Test func bankIsFollowedUntilTheMacIsDone() async throws {
         let (rig, desk) = try await opened()

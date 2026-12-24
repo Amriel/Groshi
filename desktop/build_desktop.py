@@ -391,7 +391,7 @@ PHONE_HTML = """  <div class="setbox" id="phoneBox" hidden>
     <div class="setgrp" id="phoneChangeRow" hidden>
       <label class="setrow">
         <div class="setrt"><b class="setrn" id="rnPhoneChange">Дозволити зміни з телефона</b>
-          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки, керувати підписками, категоріями, примітками й мітками операцій, боргами та готівкою й оновлювати банк. Нічого не видаляє, грошей не переказує, ключів не бачить і ваших реквізитів не міняє</div></div>
+          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки, керувати підписками, категоріями, примітками й мітками операцій, боргами та готівкою й оновлювати банк. Видалити може лише операцію, додану вручну. Грошей не переказує, ключів не бачить і ваших реквізитів не міняє</div></div>
         <input type="checkbox" id="phoneChangeSw" class="sw" role="switch" aria-labelledby="rnPhoneChange">
       </label>
       <label class="setrow">
@@ -2265,6 +2265,19 @@ const PHC_OPS = {
       now: `${a.income ? '+' : '−'}${fmt2_(sum)} ${a.ccy}`, u: { id: row.id, made: phcCopy(row) } } };
   },
 
+  /* Лише додане вручну: банківська однаково повернулася б із виписки. Оплачений нею рахунок
+     лишився б оплаченим нічим, тож спершу треба зняти оплату. */
+  op_delete(w, a){
+    const t = phcOp(a.op), at = w.manualTx.findIndex(m => m.id === t.id);
+    if(!t.manual || at < 0) phcNo('invalid', 'op');
+    if(w.invcLog.some(x => x.paid && x.paid.tx === t.id)) phcNo('invalid', 'paid');
+    if(phcNoteTyped(t.id)) phcNo('changed');
+    const u = { at, row: phcCopy(w.manualTx[at]), cat: w.txCats[t.id] ?? null };
+    manualCut(w, t.id);
+    return { receipt: {}, entry: { name: t.merchant,
+      was: `${t.dir === 'income' ? '+' : '−'}${fmt2_(t.amount)} UAH`, now: 'видалено', u } };
+  },
+
   /* Нічого не міняє, тож у список змін не пишеться; сам синк стартує після відповіді. */
   bank_sync(){
     if(!(window.__BOOT__ && window.__BOOT__.hasToken)) phcNo('missing');
@@ -2319,6 +2332,9 @@ const PHC_UNDO = {
     if(!inv || !phcSame(inv.paid ?? null, u.after ?? null)) phcNo('changed');
     const p = invcProjOf(inv, w.projects);
     if(p && u.now && !phcSame(phcState(p), u.now)) phcNo('changed');
+    /* Надходження, що закривало рахунок, відтоді видалили: він став би оплаченим нічим. */
+    const tx = String(u.paid?.tx || '');
+    if(tx.startsWith('man_') && !w.manualTx.some(m => m.id === tx)) phcNo('changed');
     inv.paid = phcCopy(u.paid);
     if(u.noTx === undefined) delete inv.noTx; else inv.noTx = u.noTx;
     if(p && u.was){ phcPutState(p, u.was); pjLog(p, `${PHC_BY}: ${inv.no} — зміну оплати скасовано`, true); }
@@ -2426,6 +2442,13 @@ Object.assign(PHC_UNDO, {
     w.manualTx.splice(at, 1);
     return {};
   },
+  op_delete(w, u){
+    if(w.manualTx.some(m => m.id === u.row.id)) phcNo('changed');
+    w.manualTx.splice(Math.min(u.at, w.manualTx.length), 0, phcCopy(u.row));
+    /* Видалення ключ стерло, тож наявний — новіший: його повернуло скасування правила. */
+    if(!Object.hasOwn(w.txCats, u.row.id)) phcPut(w.txCats, u.row.id, u.cat);
+    return {};
+  },
 });
 function phcUndoIn(w, of){
   const e = w.phoneDone.find(x => x.id === of);
@@ -2472,7 +2495,7 @@ const PHC_SAID = { project_save:'кошторис збережено', project_s
   subscription_find:'відповідь про підписку збережено', subscription_save:'підписку збережено',
   op_category:'категорію змінено', op_note:'примітку змінено', op_tag:'мітку змінено',
   op_refund:'повернення позначено', debt_add:'борг додано', debt_back:'борг оновлено',
-  cash_add:'операцію додано', undo:'зміну скасовано' };
+  cash_add:'операцію додано', op_delete:'операцію видалено', undo:'зміну скасовано' };
 
 /* Поки йде запис зміни, знімок чекає: Rust відповідає телефонові одразу після
    диска, той тут же просить дані, і прохання випереджає phcCommit — телефон
@@ -2555,7 +2578,8 @@ function phcLine(e){
     invoice_create: ['Рахунок', bill], subscription_restore: ['Підписка', sub], subscription_off: ['Підписка', sub],
     subscription_find: ['Підписка', sub], subscription_save: ['Підписка', said], op_category: ['Категорія', said],
     op_note: ['Примітка', said], op_tag: ['Мітка', said], op_refund: ['Повернення', said],
-    debt_add: ['Борг', said], debt_back: ['Борг', said], cash_add: ['Готівка', said] })[kind] || ['Кошторис', sum];
+    debt_add: ['Борг', said], debt_back: ['Борг', said], cash_add: ['Готівка', said],
+    op_delete: ['Видалення', said] })[kind] || ['Кошторис', sum];
   return { title: `${e.of ? 'Скасування: ' + title.toLowerCase() : title} · ${e.name}`,
     text: `${pjLogDate(e.at)} · ${show(e.was)} → ${show(e.now)}${e.undone ? ' · скасовано' : ''}` };
 }

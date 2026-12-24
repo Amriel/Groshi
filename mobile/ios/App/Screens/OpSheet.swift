@@ -68,7 +68,9 @@ struct OpSheet: View {
             .padding(.vertical, 6)
             if let edit = card.edit, model.desk != nil {
                 // Одразу під сумою: під вісьмома рядками подробиць дій ніхто б не знайшов.
-                OpEdits(model: model, ledger: ledger, edit: edit, cat: card.cat, slot: card.slot) { again(edit.id) }
+                OpEdits(model: model, ledger: ledger, edit: edit, title: card.title, cat: card.cat, slot: card.slot) {
+                    again(edit.id)
+                }
                     .allowsHitTesting(seen)
                     .padding(.top, 8)
             } else if !card.cat.isEmpty {

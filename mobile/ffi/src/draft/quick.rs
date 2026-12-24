@@ -8,7 +8,8 @@ use phone_core::{Change, DebtBack, FindAnswer, OpRefund, OpTag, Snapshot, Tag};
 use super::outbox::Slot;
 use super::{no_rights, refused, DraftError, Drafts, Outgoing};
 use crate::ledger::edit::{
-    allowed_tags, debt_by, editable, is_expense, is_income, lookup, rights, OpTagKind, GONE_OP,
+    allowed_tags, debt_by, deletable, editable, is_expense, is_income, lookup, rights, OpTagKind,
+    GONE_OP,
 };
 use crate::ledger::Ledger;
 
@@ -92,6 +93,18 @@ impl Drafts {
             of,
         });
         self.checked(Slot::Refund(op), change)
+    }
+
+    /// Видалити додану вручну. Підтвердження — `OpEdit::delete`.
+    pub fn prepare_delete(&self, ledger: Arc<Ledger>, op: String) -> Result<Outgoing, DraftError> {
+        let edit = allowed(&ledger.snap)?;
+        let (_, found) = editable(&ledger.snap, &op).map_err(refused)?;
+        if !deletable(edit, found) {
+            return Err(refused("Цю операцію можна видалити лише на Mac"));
+        }
+        let name = Some(found.title.clone());
+        let change = Change::OpDelete { op: op.clone() };
+        self.outgoing_from(Slot::Delete(op), change, None, Vec::new(), None, name)
     }
 
     /// «Повернули» або знову винні.

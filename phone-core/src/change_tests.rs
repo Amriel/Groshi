@@ -131,6 +131,7 @@ fn all_changes() -> Vec<Change> {
             back: true,
         }),
         Change::CashAdd(crate::edit_tests::cash()),
+        Change::OpDelete { op: "a1".into() },
         Change::BankSync {},
         Change::Undo {
             of: "ab".repeat(16),
@@ -764,6 +765,7 @@ fn json_names() {
             "debt_add",
             "debt_back",
             "cash_add",
+            "op_delete",
             "bank_sync",
             "undo"
         ]

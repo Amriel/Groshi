@@ -553,6 +553,7 @@ impl Mac {
             Change::DebtAdd(d) => self.debt_add(d),
             Change::DebtBack(d) => self.debt_back(d),
             Change::CashAdd(c) => self.cash(c),
+            Change::OpDelete { op } => self.delete(op),
             Change::BankSync {} => {
                 let edit = self.snap.edit.as_mut().ok_or(Refusal::Missing)?;
                 if edit.bank == Bank::Off {
@@ -1122,6 +1123,39 @@ impl Mac {
         Ok(Receipt::default())
     }
 
+    fn delete(&mut self, id: &str) -> Result<Receipt, Refusal> {
+        let at = self.op_at(id)?;
+        if !self.op_mut(at)?.manual {
+            return Err(Refusal::Invalid("op".into()));
+        }
+        let s = &mut self.snap;
+        s.ops.remove(at);
+        // Обернене до `cash()`: місця всіх, хто після, зсуваються назад.
+        let place = u32::try_from(at).unwrap_or(u32::MAX);
+        let off = s.subs_off.iter_mut().flatten();
+        for r in s.subs.iter_mut().chain(&mut s.finds).chain(off) {
+            r.ops.retain(|i| *i != place);
+            for i in r.ops.iter_mut().filter(|i| **i > place) {
+                *i -= 1;
+            }
+        }
+        for debts in [&mut s.debts, &mut s.debts_back] {
+            debts.retain(|d| d.op != Some(place));
+            for d in debts {
+                d.op = d.op.map(|i| if i > place { i - 1 } else { i });
+            }
+        }
+        for op in &mut s.ops {
+            for link in [&mut op.refund_of, &mut op.refunded_by, &mut op.pair] {
+                if link.as_deref() == Some(id) {
+                    *link = None;
+                }
+            }
+        }
+        rank(s);
+        Ok(Receipt::default())
+    }
+
     fn cash(&mut self, c: &phone_core::CashAdd) -> Result<Receipt, Refusal> {
         let now = crate::now().max(self.snap.made_at);
         let today = Date::at(now, self.snap.utc_min);
@@ -1141,6 +1175,9 @@ impl Mac {
             return Err(Refusal::Invalid("amount".into()));
         }
         let sub = c.sub.clone().unwrap_or_else(|| c.cat.clone());
+        // Як на Mac. Довгий ряд цифр, що годиться проєктові, номером операції бути не може.
+        self.counter += 1;
+        let id = format!("man_{}", self.counter);
         let op = Op {
             date: c.date.clone(),
             time: None,
@@ -1155,7 +1192,7 @@ impl Mac {
             account: "Вручну".into(),
             hold: false,
             orig: None,
-            id: Some(self.id('m')),
+            id: Some(id),
             sub: Some(sub.clone()),
             mcc: None,
             comment: None,

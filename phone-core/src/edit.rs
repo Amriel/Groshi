@@ -299,6 +299,9 @@ pub struct Edit {
     /// Імена боржників для підказки; змінених маскою немає.
     pub who: Vec<String>,
     pub bank: Bank,
+    /// Чи вміє Mac видаляти додані вручну операції; старіший цього поля не шле.
+    #[serde(default)]
+    pub delete: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]

@@ -1250,7 +1250,7 @@ impl Drafts {
         .map_err(|r| refused(&invalid_text(&r)))?;
         let (form, target) = kind.key();
         let from = mark.then(|| (form, target.to_string()));
-        self.outgoing_from(slot, change, None, Vec::new(), from)
+        self.outgoing_from(slot, change, None, Vec::new(), from, None)
     }
 }
 

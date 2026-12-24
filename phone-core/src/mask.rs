@@ -999,6 +999,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         tag_cats,
         who,
         bank: _,
+        delete: _,
     }) = edit
     {
         // Назву категорії й імʼя телефон повертає дослівно: зі зірочками Mac завів би нові.

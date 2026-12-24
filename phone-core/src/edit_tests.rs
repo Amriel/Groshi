@@ -205,6 +205,7 @@ fn operations_are_named_by_ids_the_snapshot_allows() {
                 op: op.clone(),
                 ..refund()
             }),
+            Change::OpDelete { op: op.clone() },
         ];
         for change in all {
             assert_eq!(verdict(change), some("op"), "{bad:?}");

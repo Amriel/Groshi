@@ -396,10 +396,11 @@ impl Drafts {
         shown: Option<[f64; 3]>,
         uids: Vec<u32>,
     ) -> Result<Outgoing, DraftError> {
-        self.outgoing_from(slot, change, shown, uids, None)
+        self.outgoing_from(slot, change, shown, uids, None, None)
     }
 
-    /// `form` — форма, з якої ця команда: після «Готово» її набране зникне.
+    /// `form` — форма, з якої ця команда: після «Готово» її набране зникне. `name` — назва
+    /// того, що команда прибирає.
     fn outgoing_from(
         &self,
         slot: Slot,
@@ -407,6 +408,7 @@ impl Drafts {
         shown: Option<[f64; 3]>,
         uids: Vec<u32>,
         form: Option<(u8, String)>,
+        name: Option<String>,
     ) -> Result<Outgoing, DraftError> {
         let mut state = self.state();
         let mut next = state.clone();
@@ -416,6 +418,10 @@ impl Drafts {
         // Повторюється давніша команда: набране зараз у ній не їде.
         if let Some((form, target)) = form.filter(|_| !repeats) {
             next.sending(form, &target, request.order.id);
+        }
+        let staged = next.pending.iter_mut().find(|p| p.id == request.order.id);
+        if let (Some(p), Some(name)) = (staged, name) {
+            p.name = Some(name);
         }
         let sealed = next
             .seal_bytes()

@@ -1100,6 +1100,66 @@ try {
     assert.ok(seen[0].includes('−••,•• USD') && seen[1].includes('−12,50 USD'), String(seen));
     await ok(phone, {undo: {of: busy.id}});
 
+    /* ── видалити додане вручну ── */
+    const del = op => ({op_delete: {op}});
+    await refused(phone, del('nope'), 'missing');
+    await refused(phone, del('dup'), 'changed');
+    await refused(phone, del('buy'), 'invalid', 'op');             // банківська повернулася б із виписки
+    const own = [];
+    for (const app of [phone, mac]) {
+      await app.page.evaluate(() => { MANUAL.splice(0); for(let i = TX.length; i--;) if(TX[i].manual) TX.splice(i, 1); saveManual(); });
+      own.push(await app.page.evaluate(() => { for(const name of ['Перша', 'Зайва', 'Третя']){
+        const m = manualRow({date: todayISO(), name, uah: 70, income: false, cat: 'Перекази'}); MANUAL.push(m); TX.push(m); }
+        saveManual(); const id = MANUAL[1].id;
+        setTxNote(id, 'за чай'); setTxTag(id, 'debt'); setTxDebt(id, {who: 'Марко'}); TXCAT[id] = ['Інше', 'Інше']; saveTxCats();
+        RFN.inc = id; saveRfn(); invalidate(); render(); return id; }));
+    }
+    const [mine, theirs] = own;
+    const owes = () => phone.page.evaluate(() => debtItems().filter(x => x.who === 'Марко').length);
+    const spent = await month();
+    assert.equal(await owes(), 1);
+    await phone.page.evaluate(id => { INVCLOG.unshift({no: 'INV-DEL', date: todayISO(), total: 1, ccy: 'UAH',
+      paid: {date: todayISO(), auto: true, tx: id}}); }, mine);
+    await refused(phone, del(mine), 'invalid', 'paid');            // рахунок лишився б оплаченим нічим
+    const unpaid = await ok(phone, {invoice_paid: {no: 'INV-DEL', was: await ago(0), to: null}});
+    /* Прибирається операція з боргом, а примітка й мітка чекають: скасування повертає її такою, як була. */
+    const gone = await cycle(del(mine), 'видалення', /Видалення · Зайва.*−70,00 UAH → видалено/);
+    assert.equal(await owes(), 0, 'боргу за нею теж немає');
+    assert.deepEqual(await phone.page.evaluate(() => [MANUAL.map(m => m.merchant), TX.filter(t => t.manual).length]), [['Перша', 'Третя'], 2]);
+    assert.equal(spent - await month(), 70, 'і з витрат зникла');
+    assert.equal(await phone.page.evaluate(() => RFN.inc), mine, 'повернення за неї лишається: про це каже підтвердження');
+    await refused(phone, {undo: {of: unpaid.id}}, 'changed');      // оплату повернуло б разом із номером видаленої
+    await refused(phone, del(mine), 'missing');
+    await mac.page.evaluate(id => { delManualTx(id); }, theirs);
+    await mac.page.locator('#modalYes').click();
+    await mac.page.locator('#modal').waitFor({state: 'hidden'});
+    const left = app => app.page.evaluate(() => [MANUAL.map(phcBare), Object.keys(TXCAT).filter(k => k.startsWith('man_'))]);
+    assert.deepEqual(plain(await left(phone)), plain(await left(mac)), 'видалення = кнопка «Видалити»');
+    await phone.page.waitForTimeout(600);
+    assert.equal(await phone.page.evaluate(id => window.__ph.disk.manualTx.some(m => m.id === id) || id in window.__ph.disk.txCats, mine), false);
+    await ok(phone, {undo: {of: gone.id}});
+    assert.deepEqual(await phone.page.evaluate(id => [MANUAL[1].id === id, TX.includes(MANUAL[1]), txNote(id), txDebt(id).who, TXCAT[id]], mine),
+      [true, true, 'за чай', 'Марко', ['Інше', 'Інше']], 'повернулася на місце з приміткою, боргом і категорією');
+    await ok(phone, {undo: {of: unpaid.id}});
+    assert.equal(await phone.page.evaluate(() => INVCLOG.shift().paid.tx), mine, 'тепер є чим оплатити');
+    /* Додали, видалили й скасовують не по черзі; категорія, що зʼявилася відтоді, новіша за стару. */
+    const born = await ok(phone, cash({name: 'Двічі'}));
+    const twice = await phone.page.evaluate(() => MANUAL.find(m => m.merchant === 'Двічі').id);
+    const cut = await ok(phone, del(twice));
+    await refused(phone, {undo: {of: born.id}}, 'changed');
+    await phone.page.evaluate(id => { TXCAT[id] = ['Техніка', 'Техніка']; saveTxCats(); }, twice);
+    await ok(phone, {undo: {of: cut.id}});
+    assert.deepEqual(await phone.page.evaluate(id => TXCAT[id], twice), ['Техніка', 'Техніка']);
+    await phone.page.evaluate(id => { delete TXCAT[id]; saveTxCats(); }, twice);
+    await ok(phone, {undo: {of: born.id}});
+    await refused(phone, {undo: {of: cut.id}}, 'changed');
+    /* Примітку цієї операції саме набирають на Mac: недописане не зникає. */
+    await card(phone, mine);
+    await phone.page.locator(`[data-note="${mine}"]`).pressSequentially(' і цукор');
+    await refused(phone, del(mine), 'changed');
+    await phone.page.evaluate(() => { document.activeElement.blur(); MANUAL.splice(0);
+      for(let i = TX.length; i--;) if(TX[i].manual) TX.splice(i, 1); saveManual(); RFN.inc = 1; saveRfn(); invalidate(); render(); });
+
     /* ── Mac править, поки йде запис: нічого не губиться ── */
     const during = body => phone.page.evaluate(`window.__ph.during = () => { ${body} }`);
     await during(`RULES.unshift({cat:'Mac', sub:'Mac', match:'Навуш'}); store.set('rules', RULES);
@@ -1149,4 +1209,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, підписки, операції, борги, готівка, банк, Налаштування — OK');
+console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, підписки, операції, борги, готівка, видалення, банк, Налаштування — OK');

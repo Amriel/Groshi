@@ -811,6 +811,7 @@ try {
     assert.deepEqual(s.edit.tag_cats, ['Перекази', 'Готівка']);
     assert.deepEqual(s.edit.who, ['Ірина', 'Оля', 'Тарас']);
     assert.equal(s.edit.bank, 'off', 'ключа банку немає');
+    assert.equal(s.edit.delete, true);
     assert.equal(await page.evaluate(async () => { window.__BOOT__.hasToken = true; return (await phoneData()).edit.bank; }), 'idle');
     assert.equal(await page.evaluate(async () => { MONO_BUSY = true; const b = (await phoneData()).edit.bank; MONO_BUSY = false; return b; }), 'busy');
 

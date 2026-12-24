@@ -60,6 +60,8 @@ pub struct OpEdit {
     pub debt: Option<OpDebtView>,
     /// Лише для надходжень: чи вже повернення.
     pub refund: Option<bool>,
+    /// Що буде після видалення; `None` — кнопки немає: операція з банку або Mac такого не вміє.
+    pub delete: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -139,6 +141,11 @@ pub(crate) fn allowed_tags<'a>(edit: &'a Edit, op: &Op) -> Vec<(Tag, &'a str)> {
         .collect()
 }
 
+/// Банківську прибирати марно: вона повернулася б із виписки.
+pub(crate) fn deletable(edit: &Edit, op: &Op) -> bool {
+    edit.delete && op.manual
+}
+
 /// Борг за операцією на місці `at`; `true` — уже повернутий.
 pub(crate) fn debt_of(snap: &Snapshot, at: u32) -> Option<(&Debt, bool)> {
     let open = snap.debts.iter().map(|d| (d, false));
@@ -158,6 +165,7 @@ pub(crate) fn op_edit(l: &Ledger, at: u32, op: &Op) -> Option<OpEdit> {
     let edit = rights(&l.snap)?;
     let id = op.id.clone()?;
     editable(&l.snap, &id).ok()?;
+    let debt = debt_of(&l.snap, at);
     let has_note = op.memo_masked || op.memo.as_ref().is_some_and(|m| !m.is_empty());
     Some(OpEdit {
         id,
@@ -174,7 +182,22 @@ pub(crate) fn op_edit(l: &Ledger, at: u32, op: &Op) -> Option<OpEdit> {
                 on: op.tag_key == Some(tag),
             })
             .collect(),
-        debt: debt_of(&l.snap, at).and_then(|(d, back)| {
+        delete: deletable(edit, op).then(|| {
+            let and_debt = if debt.is_some() {
+                " Разом із нею зникне й борг."
+            } else {
+                ""
+            };
+            let refund = if op.refunded_by.is_some() {
+                " Повернення за неї й далі зменшуватиме витрати."
+            } else {
+                ""
+            };
+            format!(
+                "Вона зникне і на Mac.{and_debt}{refund} Одразу після цього видалення можна скасувати."
+            )
+        }),
+        debt: debt.and_then(|(d, back)| {
             Some(OpDebtView {
                 key: d.key.clone()?,
                 who: d.who.clone(),

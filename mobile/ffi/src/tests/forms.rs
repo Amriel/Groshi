@@ -592,6 +592,7 @@ fn without_rights_there_is_nothing_to_change() {
             d.prepare_tag(l.clone(), "d01".into(), Some(OpTagKind::Debt)),
             d.prepare_refund(l.clone(), "d04".into(), true, None),
             d.prepare_debt_back(l.clone(), OLYA.into(), true),
+            d.prepare_delete(l.clone(), "d19".into()),
             d.prepare_bank(l.clone()),
         ] {
             assert!(why(r).contains(said));
@@ -829,6 +830,74 @@ fn done_says_what_happened_and_undo_names_it() {
     assert!(d.undo(l).is_none());
 }
 
+/// Видаляється лише додане вручну. Назву памʼятає сама команда: у новому знімку операції вже нема.
+#[test]
+fn only_a_hand_made_operation_can_be_deleted() {
+    let l = mac();
+    let ask = |l: &Arc<Ledger>, op: &str| {
+        let at = l.find_op(op.into()).unwrap();
+        l.op_card(at, NOW).unwrap().edit.unwrap().delete
+    };
+    assert_eq!(ask(&l, "d01"), None);
+    let text = ask(&l, "d19").unwrap();
+    assert_eq!(
+        text,
+        "Вона зникне і на Mac. Одразу після цього видалення можна скасувати."
+    );
+    assert!(why(drafts().prepare_delete(l.clone(), "d01".into())).contains("лише на Mac"));
+    assert!(why(drafts().prepare_delete(l.clone(), "zz".into())).contains("вже немає"));
+
+    let mut old = snap();
+    old.edit.as_mut().unwrap().delete = false;
+    let old = ledger(old);
+    assert_eq!(ask(&old, "d19"), None);
+    assert!(drafts().prepare_delete(old, "d19".into()).is_err());
+
+    let mut owed = snap();
+    owed.debts[0].op = Some(18);
+    assert!(ask(&ledger(owed), "d19").unwrap().contains("борг"));
+    let mut back = snap();
+    back.ops[18].refunded_by = Some("d04".into());
+    assert!(ask(&ledger(back), "d19")
+        .unwrap()
+        .contains("Повернення за неї"));
+
+    let mut after = snap();
+    after.ops.remove(18);
+    for r in &mut after.subs {
+        r.ops.retain(|i| *i != 18);
+    }
+    let after = ledger(after);
+    let d = drafts();
+    let out = d.prepare_delete(l.clone(), "d19".into()).unwrap();
+    assert!(matches!(&out.request.order.change, Change::OpDelete { op } if op == "d19"));
+    // Відповідь загубилась, а операції вже нема: рядок однаково каже, про що він.
+    answer(&d, &out.request, Outcome::NoAnswer);
+    for d in [&d, &restarted(&d)] {
+        let rows = d.unconfirmed(after.clone());
+        assert_eq!(rows[0].title, "Видалення операції «Оренда»");
+    }
+    let again = d.retry("14:d19".into()).unwrap();
+    let done = Outcome::Done {
+        receipt: Receipt::default(),
+        doc: None,
+    };
+    let sent = answer(&d, &again.request, done);
+    assert_eq!(sent.message.text, "Операцію видалено");
+    let undo = restarted(&d).undo(after).unwrap();
+    assert_eq!(undo.title, "Видалення операції «Оренда»");
+    assert_eq!(undo.place, UndoPlace::Operations);
+
+    for (field, said) in [("paid", "зніміть з нього оплату"), ("op", "додану вручну")]
+    {
+        let d = drafts();
+        let out = d.prepare_delete(l.clone(), "d19".into()).unwrap();
+        let no = Outcome::Refused(Refusal::Invalid(field.into()));
+        assert!(answer(&d, &out.request, no).message.text.contains(said));
+        assert!(d.undo(l.clone()).is_none() && d.unconfirmed(l.clone()).is_empty());
+    }
+}
+
 /// Усі нові види команд читаються з файла такими, як записані.
 #[test]
 fn every_queued_command_survives_the_file() {
@@ -862,6 +931,7 @@ fn every_queued_command_survives_the_file() {
         d.prepare_find(l.clone(), FIND.into(), true),
         d.prepare_refund(l.clone(), "d11".into(), true, Some("d13".into())),
         d.prepare_debt_back(l.clone(), OLYA.into(), true),
+        d.prepare_delete(l.clone(), "d19".into()),
     ] {
         answer(&d, &out.unwrap().request, Outcome::NoAnswer);
     }
@@ -874,10 +944,10 @@ fn every_queued_command_survives_the_file() {
             .collect()
     };
     let back = restarted(&d);
-    assert_eq!(queued(&d).len(), 10);
+    assert_eq!(queued(&d).len(), 11);
     assert_eq!(queued(&back), queued(&d));
     assert_eq!(back.state().entries.len(), d.state().entries.len());
-    assert_eq!(back.unconfirmed(l).len(), 10);
+    assert_eq!(back.unconfirmed(l).len(), 11);
 }
 
 /// Версія 3 писала останню зміну без місця: воно виводиться з назви.
@@ -914,6 +984,39 @@ fn a_file_of_version_three_keeps_the_undo_place() {
         let d = Drafts::with_key(Secret::from_bytes([2; 32]), &file(what, invoice)).unwrap();
         assert_eq!(d.undo(mac()).unwrap().place, place, "{what}");
         assert_eq!(restarted(&d).undo(mac()).unwrap().place, place);
+    }
+}
+
+/// Версія 4 назви в черзі не мала: непідтверджена команда зі старого файла не губиться.
+#[test]
+fn a_file_of_version_four_keeps_the_queue() {
+    let str = |s: &str| [&(s.len() as u32).to_be_bytes()[..], s.as_bytes()].concat();
+    let none = 0u32.to_be_bytes();
+    let plain = [
+        vec![4],
+        none.to_vec(),
+        // Черга: «борг повернуто», доля невідома, без сум і рядків.
+        1u32.to_be_bytes().to_vec(),
+        vec![10],
+        str(OLYA),
+        [7u8; 16].to_vec(),
+        vec![15],
+        str(OLYA),
+        vec![1, 1, 0],
+        none.to_vec(),
+        // Остання зміна, форми, набране, поставлене, вибране, форми змін.
+        vec![0],
+        none.to_vec(),
+        none.to_vec(),
+        vec![0],
+        none.to_vec(),
+        none.to_vec(),
+    ]
+    .concat();
+    let file = phone_core::seal_drafts(&Secret::from_bytes([2; 32]), &plain).unwrap();
+    let d = Drafts::with_key(Secret::from_bytes([2; 32]), &file).unwrap();
+    for d in [&d, &*restarted(&d)] {
+        assert_eq!(d.unconfirmed(mac())[0].title, "Борг повернуто «Оля»");
     }
 }
 
@@ -1189,6 +1292,36 @@ mod fake {
                 assert_eq!(s.ops[0].title, "Чай");
                 assert!(s.ops[0].manual && s.ops[0].amount < -100.0);
                 assert_eq!(linked(s), linked(&before.snap));
+            },
+        );
+    }
+
+    /// Обернене до попереднього: місця після видаленої зсуваються назад, борг за нею зникає.
+    #[test]
+    fn delete_takes_the_operation_and_its_debt() {
+        let run = Run::new();
+        run.form(
+            FormKind::Cash,
+            &[(F::Name, "Чай"), (F::Amount, "10"), (F::Day, "2026-12-22")],
+        );
+        let l = run.ledger();
+        let id = l.snap.ops[0].id.clone().unwrap();
+        run.send(
+            run.d
+                .prepare_tag(l.clone(), id.clone(), Some(OpTagKind::Debt))
+                .unwrap(),
+        );
+        let clean = Run::new().ledger();
+        run.there_and_back(
+            all,
+            |r| {
+                r.send(r.d.prepare_delete(r.ledger(), id.clone()).unwrap());
+            },
+            |s| {
+                assert_eq!(s.ops.len(), clean.snap.ops.len());
+                let subs = |s: &Snapshot| s.subs.iter().map(|r| r.ops.clone()).collect::<Vec<_>>();
+                assert_eq!(subs(s), subs(&clean.snap));
+                assert_eq!(s.debts.len(), clean.snap.debts.len());
             },
         );
     }

@@ -1520,6 +1520,19 @@ fn copy_from_a_mac_without_edits_still_opens() {
     assert!(got.debts.iter().all(|d| d.key.is_none() && d.op.is_none()));
 }
 
+/// Mac, що ще не вміє видаляти, поля не шле: телефон не пропонує того, чого той не зрозуміє.
+#[test]
+fn a_mac_that_cannot_delete_says_nothing() {
+    let delete = |v: &Value| {
+        let got = read(v.to_string().as_bytes()).unwrap();
+        got.edit.unwrap().delete
+    };
+    let mut v = accepted_demo();
+    assert!(delete(&v));
+    v["edit"].as_object_mut().unwrap().remove("delete");
+    assert!(!delete(&v));
+}
+
 #[test]
 fn changed_profile_and_next_number_are_dropped() {
     let mut v = accepted_demo();
