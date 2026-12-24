@@ -1,16 +1,17 @@
 import SwiftUI
 
-/// Підписки: скільки на місяць, активні, зупинені й знайдені, але не підтверджені.
+/// Підписки: скільки на місяць, активні, зупинені, знайдені, але не підтверджені, і вимкнені.
 struct SubsList: View {
     let model: AppModel
     let ledger: Ledger
     let periods: Periods
     @Binding var tab: Tab
+    @State private var undone = false
     @Environment(\.rehearsal) private var rehearsal
 
     var body: some View {
         let subs = ledger.regulars(now: model.now)
-        VStack(alignment: .leading, spacing: 0) {
+        FoldRoom { fold in
             if !subs.known {
                 NothingCard(text: "Підписки зʼявляться, коли програма на Mac оновиться")
             } else {
@@ -25,14 +26,31 @@ struct SubsList: View {
                     block("Зупинені", subs.stopped)
                 }
                 block("Схоже на підписки", subs.finds, note: "Підтвердити чи відхилити їх можна на Mac")
+                if !subs.off.isEmpty {
+                    Card {
+                        Fold(title: "Вимкнені", count: subs.offCount, open: periods.offOpen) {
+                            fold { periods.offOpen.toggle() }
+                        } rows: {
+                            ForEach(subs.off, id: \.key) { row in
+                                Rule()
+                                line(row, inset: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 26)
+                }
+                if let desk = model.desk {
+                    UndoRow(model: model, ledger: ledger, desk: desk, asked: undone, subscriptions: true) { undone = true }
+                }
             }
         }
         .task {
             // Лише знімки симулятора: `sub:<номер>` — за порядком на екрані.
             guard let text = rehearsal.sheet, text.hasPrefix("sub:"), let at = Int(text.dropFirst(4)) else { return }
-            let rows = subs.active + subs.stopped + subs.finds
+            let rows = subs.active + subs.stopped + subs.finds + subs.off
             if rows.indices.contains(at) { open(rows[at]) }
         }
+        .onAppear { if rehearsal.open == "off" { periods.offOpen = true } }
     }
 
     @ViewBuilder private func block(_ title: String, _ rows: [RegularRow], note: String? = nil) -> some View {
@@ -46,24 +64,30 @@ struct SubsList: View {
                         .padding(.horizontal, 2)
                 }
                 Card {
-                    Divided(rows) { row in
-                        Button { open(row) } label: { RegularLine(row: row) }.buttonStyle(RowPress())
-                    }
+                    Divided(rows) { line($0) }
                 }
             }
         }
     }
 
+    private func line(_ row: RegularRow, inset: Bool = false) -> some View {
+        Button { open(row) } label: { RegularLine(row: row, inset: inset) }.buttonStyle(RowPress())
+    }
+
     private func open(_ row: RegularRow) {
+        model.desk?.dismissNotice()
         model.presentRegular(row.key, in: ledger, periods: periods, tab: $tab)
     }
 }
 
 private struct RegularLine: View {
     let row: RegularRow
+    /// Під заголовком, що розгортається: назви стоять в один стовпчик із його назвою.
+    var inset = false
 
     var body: some View {
         RowLine(title: row.title, sub: row.sub, lines: 2) {
+            if inset { Color.clear.frame(width: 14, height: 1) }
             if !row.day.isEmpty { DateColumn(day: row.day, mon: row.mon) }
         } tail: {
             SideColumn {
@@ -80,57 +104,137 @@ private struct RegularLine: View {
 }
 
 extension AppModel {
-    /// Картка рахується один раз, як в операції: її кнопка веде за тими самими даними.
+    /// Лише відбиток: стан щоразу з найсвіжішого знімка, інакше після відновлення картка
+    /// показувала б «вимкнена».
     func presentRegular(_ key: String, in ledger: Ledger, periods: Periods, tab: Binding<Tab>) {
-        guard let card = ledger.regularCard(now: now, key: key) else { return }
-        present("sub-\(key)") { [unowned self] in
-            RegularSheet(card: card) {
-                if card.byName {
-                    periods.show(period: .all, merchant: card.title)
-                } else {
-                    periods.show(period: .all, regular: RegularKey(key: key, name: card.title))
-                }
-                tab.wrappedValue = .ops
-                self.closeSheet()
-            }
-        }
+        guard ledger.regularCard(now: now, key: key) != nil else { return }
+        present("sub-\(key)") { [unowned self] in RegularSheet(model: self, key: key, periods: periods, tab: tab) }
     }
 }
 
 private struct RegularSheet: View {
-    let card: RegularCard
-    let show: () -> Void
-    @Environment(AppModel.self) private var model
+    let model: AppModel
+    let key: String
+    let periods: Periods
+    @Binding var tab: Tab
+    /// Шторка виростає під пальцем, що щойно відкрив її в списку: друге торкання поспіль
+    /// відновило б підписку, про яку ніхто не думав.
+    @State private var seen = false
 
     var body: some View {
+        let card = model.ledger?.regularCard(now: model.now, key: key)
         VStack(alignment: .leading, spacing: 0) {
-            SheetTitle(title: card.title, sub: card.every)
-            if let sum = card.sum {
-                VStack(alignment: .leading, spacing: 2) {
-                    SumText(sum).font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
-                    if let own = card.own { AltSum(sum: own) }
-                }
-                .accessibilityElement(children: .combine)
-            }
-            Card(fill: Theme.surface2) {
-                Divided(card.rows) { CardLine(row: $0) }
-            }
-            .padding(.vertical, 14)
-            if card.find {
-                Text(verbatim: "Ще не підтверджена. Підтвердити чи відхилити можна на Mac.")
-                    .font(.footnote)
+            SheetTitle(title: card?.title ?? "Підписка", sub: card?.every)
+            if let card {
+                about(card)
+                actions(card)
+            } else {
+                Text(verbatim: "Такої підписки вже немає")
+                    .font(.subheadline)
                     .foregroundStyle(Theme.textMute)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
                     .padding(.bottom, 14)
-            }
-            VStack(spacing: 10) {
-                if let ops = card.ops {
-                    Button(action: show) { Text(verbatim: ops) }.buttonStyle(Quiet())
-                }
                 Button { model.closeSheet() } label: { Text(verbatim: "Готово") }.buttonStyle(Quiet())
             }
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(600))
+            seen = true
+        }
+    }
+
+    @ViewBuilder private func about(_ card: RegularCard) -> some View {
+        if let sum = card.sum {
+            VStack(alignment: .leading, spacing: 2) {
+                SumText(sum).font(.largeTitle.weight(.bold)).foregroundStyle(Theme.text)
+                if let own = card.own { AltSum(sum: own) }
+            }
+            .accessibilityElement(children: .combine)
+        }
+        Card(fill: Theme.surface2) {
+            Divided(card.rows) { CardLine(row: $0) }
+        }
+        .padding(.vertical, 14)
+        if card.find {
+            Text(verbatim: "Ще не підтверджена. Підтвердити чи відхилити можна на Mac.")
+                .font(.footnote)
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 2)
+                .padding(.bottom, 14)
+        }
+    }
+
+    private func actions(_ card: RegularCard) -> some View {
+        let desk = model.desk
+        let flying = desk?.action == .restore(key)
+        // Mac уже записав, а новий знімок ще їде (чи не доїхав): удруге відновлювати нема чого.
+        let done = desk?.notice?.good == true
+        return VStack(spacing: 10) {
+            // Над кнопкою: під нижньою на малому екрані відповідь Mac лежала б за краєм шторки.
+            // Звичайній картці він нічого не відповідає, тож порожнього місця в ній немає.
+            if let desk, card.restore.map({ $0.why == nil }) ?? (flying || desk.notice != nil) {
+                NoticeLine(text: desk.notice?.text, good: done, rest: card.restore.map {
+                    let text = $0.asks ? "Спершу треба вказати дату наступного списання" : "Повернеться до активних підписок"
+                    return Phrase(text: text, hidden: text)
+                })
+            }
+            if let back = card.restore {
+                if let why = back.why {
+                    note(why)
+                } else if desk == nil {
+                    note("Чернетки не відкрилися: відновити звідси не можна")
+                } else {
+                    Button { back.asks ? pick(back.next) : restore(nil) } label: {
+                        Text(verbatim: done ? "Відновлено" : flying ? "Відновлюю…" : "Відновити")
+                    }
+                    .buttonStyle(Main())
+                    .disabled(done || desk?.action != nil)
+                    .allowsHitTesting(seen)
+                }
+            }
+            if let ops = card.ops {
+                Button { show(card) } label: { Text(verbatim: ops) }.buttonStyle(Quiet())
+            }
+            Button { model.closeSheet() } label: { Text(verbatim: "Готово") }.buttonStyle(Quiet())
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.footnote)
+            .foregroundStyle(Theme.textMute)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 50)
+    }
+
+    private func show(_ card: RegularCard) {
+        if card.byName {
+            periods.show(period: .all, merchant: card.title)
+        } else {
+            periods.show(period: .all, regular: RegularKey(key: key, name: card.title))
+        }
+        tab = .ops
+        model.closeSheet()
+    }
+
+    /// Свіжих списань немає, тож апка не знає, коли чекати наступного.
+    private func pick(_ next: String?) {
+        guard let ledger = model.ledger else { return }
+        let back = { @MainActor in model.presentRegular(key, in: ledger, periods: periods, tab: $tab) }
+        model.presentDay("Коли наступне списання?", ledger: ledger, iso: next, coming: true, back: back) { day in
+            back()
+            restore(day)
+        }
+    }
+
+    private func restore(_ next: String?) {
+        guard let desk = model.desk, let ledger = model.ledger else { return }
+        Task {
+            await desk.send(.restore(key)) {
+                try $0.prepareRestore(ledger: ledger, key: key, next: next, now: model.now)
+            }
         }
     }
 }

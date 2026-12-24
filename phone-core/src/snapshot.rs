@@ -126,6 +126,9 @@ pub struct Snapshot {
     /// Схоже на підписки: підтверджують їх на Mac.
     #[serde(default)]
     pub finds: Vec<Regular>,
+    /// Вимкнені на Mac. `None` — старий Mac: повертати підписки звідси він не вміє.
+    #[serde(default)]
+    pub subs_off: Option<Vec<Regular>>,
     /// Разом за активними. `None` — копія без підписок.
     #[serde(default)]
     pub subs_month: Option<f64>,
@@ -571,7 +574,7 @@ pub struct Regular {
     pub month: Option<f64>,
     pub last: Option<String>,
     pub next: Option<String>,
-    /// Списання тривають.
+    /// Списання тривають. У вимкненої — що дата для повернення не потрібна.
     pub live: bool,
     pub note: Option<String>,
     /// Як знайшлася.
@@ -1138,7 +1141,12 @@ fn check_subs(s: &Snapshot) -> Result<(), String> {
             || "calendar".into(),
         )?;
     }
-    for (list, name) in [(&s.subs, "subs"), (&s.finds, "finds")] {
+    let off = s.subs_off.as_deref().unwrap_or_default();
+    for (list, name) in [
+        (&s.subs[..], "subs"),
+        (&s.finds, "finds"),
+        (off, "subs_off"),
+    ] {
         need(list.len() <= MAX_SUBS, || name.into())?;
         for (i, r) in list.iter().enumerate() {
             let at = format!("{name}.{i}");

@@ -50,6 +50,7 @@ export function phoneTx(now = Date.now(), years = 0) {
     ...longTx(years, now, op),
     // Дворічна давність: знімок несе всю історію, а не останні місяці.
     op('old', local(now - 730 * DAY), '12:00', 'Ноутбук давній', 18000, 'expense', 'Техніка'),
+    ...[230, 200, 170].map(n => op('host' + n, local(now - n * DAY), '09:00', 'Старий хостинг', 415, 'expense', 'Підписки')),
     // Сьогоднішні рядки задані явно: інакше першого числа місяць був би порожній.
     // Велика покупка — щоб витрати місяця лишались додатними попри повернення:
     // інакше «Огляд» ховає порівняння з минулим місяцем, і звіряти нема з чим.
@@ -140,7 +141,12 @@ export function phoneState(now = Date.now()) {
     subsMan: [
       {key: 'man:1', merchant: 'Інтернет вдома', amount: 350, ccy: 'UAH', period: 'month', last: day(-20)},
       {key: 'man:2', merchant: 'Хмарне сховище', amount: 400, ccy: 'USD', famt: 10, period: 'month', last: day(-12)},
+      {key: 'man:8', merchant: 'Старий хостинг', amount: 415, ccy: 'UAH', period: 'month', last: day(-170),
+        note: 'поки без сайту', txIds: ['ph_host230', 'ph_host200', 'ph_host170']},
+      {key: 'man:9', merchant: 'Кіно вдома', amount: 199, ccy: 'UAH', period: 'month', last: day(-11)},
     ],
+    // Вимкнені: списання скінчились пів року тому — апка питає дату наступного, інакше — ні.
+    subsOff: ['man:8', 'man:9'],
     // Податок ФОП зʼявляється лише в місяцях сплати; сума в ньому невідома.
     fopCfg: {mode: 'pct', pct: 5, vz: 1, epMo: 0, vzMo: 0, esv: 0, accs: []},
     invcLog: [

@@ -13,7 +13,7 @@ pub(crate) mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use phone_core::{Change, PaidChange, Project, Secret, Snapshot, Status, StatusChange};
+use phone_core::{Change, PaidChange, Project, Restore, Secret, Snapshot, Status, StatusChange};
 
 use crate::invoice::SavedForm;
 use crate::ledger::Ledger;
@@ -118,11 +118,12 @@ impl State {
         self.pending.iter().any(|p| p.doubt)
     }
 
-    /// Назва проєкту: з чернетки, а без неї зі знімка.
+    /// Назва проєкту — з чернетки, а без неї зі знімка — чи підписки.
     fn name_of<'a>(&'a self, snap: &'a Snapshot, key: &str) -> Option<&'a str> {
         self.draft(key)
             .map(|d| d.name.text.as_str())
             .or_else(|| project(snap, key).map(|p| p.name.as_str()))
+            .or_else(|| subscription(snap, key))
     }
 
     pub(crate) fn row(&self, snap: &Snapshot, p: &Pending) -> PendingRow {
@@ -194,6 +195,8 @@ pub struct UndoView {
     pub title: String,
     /// Що станеться на Mac.
     pub text: String,
+    /// Скасується відновлення підписки: кнопка потрібна й на її екрані.
+    pub subscription: bool,
     /// Чому зараз не можна.
     pub blocked: Option<String>,
 }
@@ -205,6 +208,13 @@ pub struct PendingRow {
     pub title: String,
     /// Сума й дата рахунку: повтор може виставити його саме зараз.
     pub detail: Option<Phrase>,
+}
+
+/// Назва своєї чи вимкненої підписки за відбитком.
+fn subscription<'a>(snap: &'a Snapshot, key: &str) -> Option<&'a str> {
+    let off = snap.subs_off.iter().flatten();
+    let mut all = snap.subs.iter().chain(off);
+    all.find(|r| r.key == key).map(|r| r.name.as_str())
 }
 
 /// Проєкт знімка за ключем: номер, а для тих, що лише для читання, — `#відбиток`.
@@ -753,6 +763,49 @@ impl Drafts {
         self.checked(Slot::Paid(no), change)
     }
 
+    /// Повернути вимкнену чи зупинену підписку. `next` — дата з календаря, коли
+    /// картка про неї питає.
+    pub fn prepare_restore(
+        &self,
+        ledger: Arc<Ledger>,
+        key: String,
+        next: Option<String>,
+        now: i64,
+    ) -> Result<Outgoing, DraftError> {
+        let snap = &ledger.snap;
+        if !snap.can_change {
+            return Err(no_rights());
+        }
+        let off = snap
+            .subs_off
+            .as_ref()
+            .ok_or_else(|| refused("Спершу оновіть програму на Mac"))?;
+        let (sub, off) = off
+            .iter()
+            .map(|r| (r, true))
+            .chain(snap.subs.iter().map(|r| (r, false)))
+            .find(|(r, _)| r.key == key)
+            .ok_or_else(|| refused("Такої підписки вже немає"))?;
+        if sub.live && !off {
+            return Err(refused("Ця підписка вже активна"));
+        }
+        let next = if sub.live {
+            None
+        } else {
+            let day = next.ok_or_else(|| refused("Виберіть дату наступного списання"))?;
+            if day < iso(today(&ledger, now)) {
+                return Err(refused("Ця дата вже минула"));
+            }
+            Some(day)
+        };
+        let change = Change::SubscriptionRestore(Restore {
+            key: key.clone(),
+            off,
+            next,
+        });
+        self.checked(Slot::Restore(key), change)
+    }
+
     /// Попросити файл уже виставленого рахунку. Нічого не міняє, тож не
     /// запамʼятовується.
     pub fn prepare_file(&self, no: String) -> Result<Outgoing, DraftError> {
@@ -788,6 +841,7 @@ impl Drafts {
                 "На Mac повернеться те, що було до цієї зміни."
             }
             .into(),
+            subscription: subscription(&ledger.snap, &last.project).is_some(),
             // Людина мала б на увазі саме непідтверджену, а скасувалася б давніша.
             blocked: state
                 .doubts()

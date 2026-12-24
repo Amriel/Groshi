@@ -3,7 +3,7 @@
 //! відмова.
 
 use phone_core::{
-    Ccy, Change, Format, InvoiceDraft, PaidChange, Prices, ProjectDraft, RowDraft, Status,
+    Ccy, Change, Format, InvoiceDraft, PaidChange, Prices, ProjectDraft, Restore, RowDraft, Status,
     StatusChange, Unit,
 };
 use zeroize::Zeroizing;
@@ -434,6 +434,12 @@ fn w_change(w: &mut W, change: &Change) {
             w.u8(5);
             w.str(of);
         }
+        Change::SubscriptionRestore(s) => {
+            w.u8(6);
+            w.str(&s.key);
+            w.bool(s.off);
+            w.opt_str(s.next.as_ref());
+        }
     }
 }
 
@@ -492,6 +498,11 @@ fn r_change(r: &mut R) -> Option<Change> {
         }),
         4 => Change::InvoiceDoc { no: r.str()? },
         5 => Change::Undo { of: r.str()? },
+        6 => Change::SubscriptionRestore(Restore {
+            key: r.str()?,
+            off: r.bool()?,
+            next: r.opt_str()?,
+        }),
         _ => return None,
     })
 }

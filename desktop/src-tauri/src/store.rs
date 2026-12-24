@@ -21,8 +21,9 @@ use std::sync::Mutex;
 
 /// Що може міняти телефон. Мої реквізити, код апки й решта стану з нього не
 /// міняються, навіть якщо помилиться вебвʼю.
-const PHONE_KEYS: [&str; 7] = [
-    "projects", "invcLog", "clientsDB", "invSeq", "phoneDone", "bizCur", "projFold",
+const PHONE_KEYS: [&str; 10] = [
+    "projects", "invcLog", "clientsDB", "invSeq", "phoneDone", "bizCur", "projFold", "subsOn",
+    "subsOff", "subsMan",
 ];
 const PHONE_COPY: &str = "state-before-phone-";
 const PHONE_COPIES: usize = 7;
@@ -477,7 +478,7 @@ mod tests {
         s.state_apply(DAY, set(&[("projects", json!([2])), ("invSeq", json!(5))])).unwrap();
         assert_eq!(s.state(), json!({"pinHash": "h", "projects": [2], "invSeq": 5}));
         assert_eq!(fs::read(s.path(&copy_name(DAY))).unwrap(), before);
-        for key in ["invcLog", "clientsDB", "phoneDone", "bizCur", "projFold"] {
+        for key in ["invcLog", "clientsDB", "phoneDone", "bizCur", "projFold", "subsOn", "subsOff", "subsMan"] {
             s.state_apply(DAY, set(&[(key, json!(1))])).unwrap();
         }
     }
@@ -508,7 +509,7 @@ mod tests {
     fn state_apply_refuses_foreign_keys_and_dates() {
         let (d, s) = store();
         s.write("state.json", &json!({"pinHash": "h"})).unwrap();
-        for key in ["pinHash", "pinSalt", "my", "backupDir", "Projects"] {
+        for key in ["pinHash", "pinSalt", "my", "backupDir", "Projects", "subsLead"] {
             let why = s.state_apply(DAY, set(&[("projects", json!("Назва")), (key, json!("x"))])).unwrap_err();
             assert!(!why.contains("Назва"), "{why}");
         }

@@ -107,11 +107,13 @@ struct MonthArrow: View {
 extension AppModel {
     /// Вибір одного дня: дата рахунку чи оплати. Дотик до дня вибирає й закриває.
     /// `iso` — вибраний зараз; `back` — куди веде «Назад», інакше шторка закривається.
-    func presentDay(_ title: String, ledger: Ledger, iso: String?, back: (@MainActor () -> Void)? = nil,
+    /// `coming` — дата ще попереду: минулі дні бліді.
+    func presentDay(_ title: String, ledger: Ledger, iso: String?, coming: Bool = false,
+                    back: (@MainActor () -> Void)? = nil,
                     apply: @escaping @MainActor (String) -> Void)
     {
         present("day") { [unowned self] in
-            DaySheet(title: title, ledger: ledger, now: self.now, iso: iso) {
+            DaySheet(title: title, ledger: ledger, now: self.now, iso: iso, coming: coming) {
                 back?() ?? self.closeSheet()
             } apply: { day in
                 self.closeSheet()
@@ -126,20 +128,22 @@ private struct DaySheet: View {
     let ledger: Ledger
     let now: Int64
     let iso: String?
+    let coming: Bool
     let back: @MainActor () -> Void
     let apply: @MainActor (String) -> Void
     @State private var ym: String
 
-    init(title: String, ledger: Ledger, now: Int64, iso: String?, back: @escaping @MainActor () -> Void,
-         apply: @escaping @MainActor (String) -> Void)
+    init(title: String, ledger: Ledger, now: Int64, iso: String?, coming: Bool,
+         back: @escaping @MainActor () -> Void, apply: @escaping @MainActor (String) -> Void)
     {
-        (self.title, self.ledger, self.now, self.iso, self.back, self.apply) = (title, ledger, now, iso, back, apply)
+        (self.title, self.ledger, self.now, self.iso) = (title, ledger, now, iso)
+        (self.coming, self.back, self.apply) = (coming, back, apply)
         let shown = iso.map { String($0.prefix(7)) }.flatMap { ledger.anyMonth(ym: $0, now: now).days.isEmpty ? nil : $0 }
         _ym = State(initialValue: shown ?? ledger.opsSpan().last ?? "")
     }
 
     var body: some View {
-        let month = ledger.anyMonth(ym: ym, now: now)
+        let month = coming ? ledger.comingMonth(ym: ym, now: now) : ledger.anyMonth(ym: ym, now: now)
         VStack(alignment: .leading, spacing: 0) {
             SheetTitle(title: title).padding(.bottom, -8)
             HStack(spacing: 4) {

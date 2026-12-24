@@ -486,7 +486,8 @@ try {
       if (fx) fx.remove(); return [n.textContent.trim(), fx ? fx.textContent.trim() : '']; };
     const row = r => [text(r, '.nm'), text(r, '.subwhen'), ...own(r)];
     return {tiles: all('#subTotals', '.val').map(n => n.textContent), mine: all('#subMine', '.subrow').map(row),
-      finds: all('#subFound', '.subrow').map(row)};
+      finds: all('#subFound', '.subrow').map(row),
+      off: all('#subOff', '.subrow').map(r => [text(r, '.nm'), ...own(r)])};
   });
   same(got.subs[0], mac.tiles[0], 'підписки на місяць');
   same(got.subs[1], mac.tiles[1], 'підписки на рік');
@@ -506,6 +507,9 @@ try {
     assert.equal(phone.length, here.length);
     phone.forEach((r, i) => line(r, here[i]));
   }
+  assert.deepEqual(kinds('off').map(r => r[2]), mac.off.map(r => r[0]), 'вимкнені — ті самі й у тому самому порядку');
+  assert.ok(mac.off.length);
+  kinds('off').forEach((r, i) => { same(r[5], mac.off[i][1], r[2]); same(r[6], mac.off[i][2], r[2] + ' у своїй валюті'); });
   assert.equal(new Set(got.sub.map(r => r[1])).size, got.sub.length, 'ключі різні, навіть коли на Mac однакові');
 
   /* Операції підписки — ті самі, що відкриває кнопка «Операції» на Mac. */

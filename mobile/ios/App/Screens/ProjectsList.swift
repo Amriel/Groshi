@@ -51,7 +51,7 @@ struct ProjectsList: View {
         ForEach(list.groups.indices, id: \.self) { index in
             group(list.groups[index]).padding(.top, index == 0 ? -10 : 0)
         }
-        if let desk = model.desk { undo(desk) }
+        if let desk = model.desk { UndoRow(model: model, ledger: ledger, desk: desk, asked: asked == .undo) { asked = .undo } }
     }
 
     private func totals(_ cards: [TotalCard]) -> some View {
@@ -103,7 +103,7 @@ struct ProjectsList: View {
         }
     }
 
-    // MARK: - Невідоме й скасування
+    // MARK: - Невідоме
 
     @ViewBuilder private func unconfirmed(_ desk: Desk) -> some View {
         let rows = desk.unconfirmed(ledger)
@@ -140,36 +140,6 @@ struct ProjectsList: View {
                 }
             }
             .padding(.bottom, 14)
-        }
-    }
-
-    @ViewBuilder private func undo(_ desk: Desk) -> some View {
-        let answer = asked == .undo ? desk.notice : nil
-        let undo = desk.undo(ledger)
-        let why = desk.action == nil ? undo?.blocked : nil
-        let off = desk.action != nil || undo == nil || why != nil
-        // І поки летить: блок у самому низу, без нього список підстрибнув би на його висоту.
-        if undo != nil || answer != nil || desk.action == .undo {
-            VStack(spacing: 8) {
-                Button {
-                    guard let undo else { return }
-                    model.ask("Скасувати останню зміну?", "\(undo.title). \(undo.text)",
-                              yes: "Скасувати зміну", no: "Лишити як є")
-                    {
-                        asked = .undo
-                        Task { await desk.send(.undo) { try $0.prepareUndo(ledger: ledger) } }
-                    }
-                } label: {
-                    Text(verbatim: desk.action == .undo && answer == nil ? "Скасовую…" : "Скасувати останню зміну")
-                }
-                .buttonStyle(Quiet())
-                .disabled(off)
-                .opacity(undo == nil || why != nil ? 0.4 : 1)
-                // Під кнопкою — що саме скасується: «остання» людина памʼятає не завжди.
-                NoticeLine(text: answer?.text, good: answer?.good ?? false,
-                           rest: (why ?? undo?.title).map { Phrase(text: $0, hidden: $0) })
-            }
-            .padding(.top, 26)
         }
     }
 

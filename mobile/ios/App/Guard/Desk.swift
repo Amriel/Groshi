@@ -6,7 +6,7 @@ import Observation
 @MainActor @Observable
 final class Desk {
     enum Action: Equatable {
-        case save(String), status, invoice, paid(String), file(String), undo, retry(String)
+        case save(String), status, invoice, paid(String), file(String), restore(String), undo, retry(String)
     }
 
     struct Notice: Equatable {

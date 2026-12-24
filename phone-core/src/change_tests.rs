@@ -11,9 +11,9 @@ use crate::session::{hello, send_change, Channel, KIND_SESSION, MAX_PLAIN};
 use crate::testkit::*;
 use crate::{
     open, open_drafts, read_frame, seal, seal_drafts, Ccy, Change, Device, Error, Format, Host, Id,
-    InvoiceDraft, Order, Outcome, PaidChange, Prices, ProjectDraft, Receipt, Refusal, RowDraft,
-    Secret, Served, SnapshotFor, Status, StatusChange, TcpConn, Unit, MAX_CHANGE, MAX_DOC,
-    MAX_PROJECT, MAX_SNAPSHOT,
+    InvoiceDraft, Order, Outcome, PaidChange, Prices, ProjectDraft, Receipt, Refusal, Restore,
+    RowDraft, Secret, Served, SnapshotFor, Status, StatusChange, TcpConn, Unit, MAX_CHANGE,
+    MAX_DOC, MAX_PROJECT, MAX_SNAPSHOT,
 };
 
 const ORDER: Id = [3; 16];
@@ -94,6 +94,14 @@ fn paid() -> PaidChange {
     }
 }
 
+fn restore() -> Restore {
+    Restore {
+        key: MARK.into(),
+        off: true,
+        next: Some("2026-02-03".into()),
+    }
+}
+
 fn all_changes() -> Vec<Change> {
     vec![
         Change::ProjectSave(new_project()),
@@ -103,6 +111,7 @@ fn all_changes() -> Vec<Change> {
         Change::InvoiceDoc {
             no: "INV-001".into(),
         },
+        Change::SubscriptionRestore(restore()),
         Change::Undo {
             of: "ab".repeat(16),
         },
@@ -723,6 +732,7 @@ fn json_names() {
             "invoice_create",
             "invoice_paid",
             "invoice_doc",
+            "subscription_restore",
             "undo"
         ]
     );
@@ -1043,6 +1053,31 @@ fn status_and_paid_rules() {
     assert_eq!(pd(day, day), some("to"));
     assert_eq!(pd(Some("2026-02-30"), None), some("was"));
     assert_eq!(pd(None, Some("2026-13-01")), some("to"));
+}
+
+#[test]
+fn restore_rules() {
+    let back = |edit: fn(&mut Restore)| {
+        let mut r = restore();
+        edit(&mut r);
+        verdict(Change::SubscriptionRestore(r))
+    };
+    assert_eq!(back(|_| ()), None);
+    assert_eq!(back(|r| r.off = false), None);
+    // Вимкнена зі свіжими списаннями вертається й без дати, зупинена — ні.
+    assert_eq!(back(|r| r.next = None), None);
+    assert_eq!(back(|r| (r.off, r.next) = (false, None)), some("next"));
+    assert_eq!(back(|r| r.next = Some("2026-02-30".into())), some("next"));
+    for bad in [
+        "",
+        "0123456789abcde",
+        "0123456789abcdeg",
+        "0123456789ABCDEF",
+    ] {
+        let mut r = restore();
+        r.key = bad.into();
+        assert_eq!(verdict(Change::SubscriptionRestore(r)), some("key"));
+    }
 }
 
 #[test]

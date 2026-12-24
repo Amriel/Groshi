@@ -47,6 +47,7 @@ pub enum Change {
     InvoiceDoc {
         no: String,
     },
+    SubscriptionRestore(Restore),
     /// `of` — номер команди. Попередні значення тримає Mac, тож старих даних
     /// телефон не називає й підробити їх не може.
     Undo {
@@ -171,6 +172,18 @@ pub struct PaidChange {
     pub to: Option<String>,
 }
 
+/// Повернути вимкнену чи зупинену підписку. Вимкнути звідси не можна.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Restore {
+    /// Відбиток ключа зі знімка.
+    pub key: String,
+    /// Чи бачила її людина серед вимкнених; інакше — серед зупинених.
+    pub off: bool,
+    /// Наступне списання; `None` — списання й так свіжі, питати було нічого.
+    pub next: Option<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Order {
     /// Випадковий номер команди: за ним Mac пізнає повтор.
@@ -268,7 +281,7 @@ macro_rules! opaque {
     )*};
 }
 
-opaque!(ProjectDraft RowDraft StatusChange InvoiceDraft PaidChange Receipt);
+opaque!(ProjectDraft RowDraft StatusChange InvoiceDraft PaidChange Restore Receipt);
 
 impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -278,6 +291,7 @@ impl fmt::Debug for Change {
             Change::InvoiceCreate(_) => "InvoiceCreate",
             Change::InvoicePaid(_) => "InvoicePaid",
             Change::InvoiceDoc { .. } => "InvoiceDoc",
+            Change::SubscriptionRestore(_) => "SubscriptionRestore",
             Change::Undo { .. } => "Undo",
         })
     }
@@ -326,6 +340,7 @@ impl Order {
             Change::InvoiceCreate(i) => i.check(),
             Change::InvoicePaid(p) => p.check(),
             Change::InvoiceDoc { no } => filled("no", no, NO),
+            Change::SubscriptionRestore(r) => r.check(),
             Change::Undo { of } => hex("of", of, 32),
         }
     }
@@ -488,6 +503,15 @@ impl InvoiceDraft {
             },
             "eur",
         )
+    }
+}
+
+impl Restore {
+    fn check(&self) -> Result<(), Refusal> {
+        hex("key", &self.key, 16)?;
+        // Зупинена зупинилась саме тому, що свіжих списань немає.
+        need(self.off || self.next.is_some(), "next")?;
+        self.next.as_deref().map_or(Ok(()), |d| date("next", d))
     }
 }
 

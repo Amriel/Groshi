@@ -544,6 +544,9 @@ try {
     await page.evaluate(() => { window.__phone.hold = {}; window.__phone.queue.splice(0).forEach(q => q.resolve()); });
 
     // ── Рух і пошук ──
+    // Перемикач із кроку вище ще доїжджає зі звичайною тривалістю: на зайнятому компʼютері
+    // цей рух доживав до перевірки, і проба падала через раз.
+    await page.waitForFunction(() => !document.getAnimations().some(a => a instanceof CSSTransition));
     await page.emulateMedia({reducedMotion: 'reduce'});
     await openQr(page);
     await page.waitForTimeout(100);

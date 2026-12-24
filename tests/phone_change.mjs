@@ -110,10 +110,10 @@ const ok = async (app, change, id) => {
 };
 /* Усе, що команда може змінити, рядком — для «байт у байт». */
 const memory = app => app.page.evaluate(() => JSON.stringify([PROJ, INVCLOG, CLIENTS, INVSEQ, [...PJ_FOLD],
-  store.get('phoneDone', []), store.get('bizCur', null)]));
+  store.get('phoneDone', []), store.get('bizCur', null), SUBS_ON, [...SUBS_OFF], SUBS_MAN]));
 /* Лише ключі, які команда може змінити: апка сама дописує сторонні. */
 const disk = app => app.page.evaluate(() => JSON.stringify(Object.fromEntries(
-  ['projects', 'invcLog', 'clientsDB', 'invSeq', 'phoneDone', 'bizCur', 'projFold'].map(k => [k, window.__ph.disk[k]]))));
+  ['projects', 'invcLog', 'clientsDB', 'invSeq', 'phoneDone', 'bizCur', 'projFold', 'subsOn', 'subsOff', 'subsMan'].map(k => [k, window.__ph.disk[k]]))));
 async function refused(app, change, code, why) {
   await app.page.waitForTimeout(500);                  // недописане від попередньої дії
   const before = [await memory(app), await disk(app)];
@@ -554,7 +554,111 @@ try {
     await finish();
   }
 
-  /* ───── 7. Mac не смикається, налаштування ───── */
+  /* ───── 7. підписки: «Відновити» з телефона = та сама кнопка ───── */
+  {
+    const base = await open();
+    const ago = n => base.page.evaluate(n => dstr(dnum(todayISO()) - n), n);
+    const past = await ago(1), day = await ago(0), next = await ago(-9);
+    const tx = [130, 100, 70, 40, 10].map(d => ['Рівна', 300, d]).concat([330, 300, 270, 240].map(d => ['Давня', 80, d]));
+    const LEGACY = await Promise.all(tx.map(async ([m, amount, d]) => ({id: `${m}-${d}`, date: await ago(d),
+      time: await ago(d) + 'T10:00:00', merchant: m, amount, cat: 'Софт', sub: '', mcc: '', dir: 'expense',
+      account: 'Test', acctype: 'black', conf: 'test', balance: 0})));
+    const man = (key, merchant, last, more = {}) => ({key, merchant, amount: 90, ccy: 'UAH', famt: 0, period: 'month',
+      cat: 'Софт', txIds: [], note: '', last, ...more});
+    const state = {...seed(), subsLead: 3, subsOff: ['Рівна|300', 'man:1', 'Забута|250'],
+      subsOn: {'Рівна|300': {note: 'сімейний тариф'}, 'Давня|80': {}},
+      subsMan: [man('man:1', 'Оренда', await ago(20)), man('man:2', 'Жива', await ago(5))]};
+    const start = () => open(state, {tx: LEGACY});
+    const phone = await start(), mac = await start();
+    const list = app => app.page.evaluate(() => phoneSubs(subsMine(), new Map(TX.map((t, i) => [t.id, i])), d => d || null));
+    const keys = async (app, name) => {
+      const s = await list(app);
+      for (const [kind, rows] of Object.entries({off: s.subs_off, mine: s.subs, find: s.finds})) {
+        const row = rows.find(x => x.name === name);
+        if (row) return {...row, kind};
+      }
+      return null;
+    };
+    const subs = app => app.page.evaluate(() => JSON.stringify([SUBS_ON, [...SUBS_OFF].sort(), SUBS_MAN]));
+    const back = (row, next = null) => ({subscription_restore: {key: row.key, off: row.kind === 'off', next}});
+    const all = await list(phone);
+    assert.deepEqual(all.subs_off.map(s => [s.name, s.live]), [['Забута', false], ['Оренда', true], ['Рівна', true]],
+      'вимкнені їдуть окремим списком');
+    assert.deepEqual(all.subs.map(s => [s.name, s.live]).sort(), [['Давня', false], ['Жива', true]]);
+    assert.equal(new Set([...all.subs, ...all.finds, ...all.subs_off].map(s => s.key)).size, 5, 'відбитки різні');
+
+    /* Чого не можна: чужий відбиток, застарілий вигляд, минула чи пропущена дата. */
+    const even = await keys(phone, 'Рівна'), rent = await keys(phone, 'Оренда');
+    const lost = await keys(phone, 'Забута'), old = await keys(phone, 'Давня'), alive = await keys(phone, 'Жива');
+    await refused(phone, {subscription_restore: {key: 'f'.repeat(16), off: true, next: null}}, 'missing');
+    await refused(phone, {subscription_restore: {key: even.key, off: false, next}}, 'changed');
+    await refused(phone, back(even, next), 'changed');
+    await refused(phone, back(lost), 'changed');
+    await refused(phone, back(alive), 'changed');
+    await refused(phone, back(alive, next), 'changed');
+    await refused(phone, back(lost, past), 'invalid', 'next');
+    await refused(phone, back(lost, '2099-02-30'), 'invalid', 'next');
+
+    /* Кнопка на другому Mac — і той самий стан. */
+    const click = async (app, sel, date) => {
+      await app.page.evaluate(() => { go('subs'); renderSubs(); const d = document.getElementById('subOffBox'); if (d) d.open = true; });
+      await app.page.locator(sel).click();
+      if (date) {
+        await app.page.locator('#mff0').fill(date);
+        await app.page.locator('#modalYes').click();
+      }
+      await app.page.waitForTimeout(100);
+    };
+    const offBtn = name => `#subOff .subrow:has-text("${name}") [data-subon]`;
+    const done = {};
+    for (const [row, date, sel] of [[even, null, offBtn('Рівна')], [rent, null, offBtn('Оренда')], [lost, next, offBtn('Забута')],
+      [old, day, '#subMine [data-subresume]']]) {
+      const was = await subs(phone);
+      done[row.name] = {was, ...await ok(phone, back(row, date))};
+      await click(mac, sel, date);
+      assert.equal(await subs(phone), await subs(mac), `${row.name}: телефон і кнопка роблять те саме`);
+      const now = await keys(phone, row.name);
+      assert.deepEqual([now.kind, now.live], ['mine', true], row.name + ': серед своїх і активна');
+      /* Сьогоднішнє апка вважає вже списаним: далі показує наступне за ним. */
+      if (date === next) assert.equal(now.next, date, row.name + ': наступне списання — як вибрали');
+      assert.equal(now.next, (await keys(mac, row.name)).next, row.name + ': і той самий день, що після кнопки');
+    }
+    assert.equal((await keys(phone, 'Рівна')).note, 'сімейний тариф', 'примітка на місці');
+    assert.equal((await list(phone)).subs_off.length, 0);
+    await phone.page.waitForTimeout(500);
+    const kept = await phone.page.evaluate(() => [window.__ph.disk.subsOff, window.__ph.disk.subsLead]);
+    assert.deepEqual(kept, [[], 3], 'на диску те саме, сусідні ключі не зачеплено');
+    /* Та сама команда вдруге — вже інший вигляд. */
+    await refused(phone, back(even), 'changed');
+
+    /* Екран Mac оновлюється сам, журнал каже словами. */
+    await phone.page.evaluate(() => { go('subs'); });
+    assert.equal(await phone.page.locator('#subOffBox').isVisible(), false);
+    await phone.page.evaluate(() => go2set('phone'));
+    const line = await phone.page.locator(`#phoneLog [data-id="${done['Рівна'].id}"]`).innerText();
+    assert.match(line, /Рівна/); assert.match(line, /вимкнена/); assert.match(line, /активна/);
+
+    /* Скасування: назад рівно те, що було, але не поверх пізнішої правки. */
+    await phone.page.evaluate(() => { SUBS_ON['Рівна|300'].amount = 350; saveSubs(); });
+    await refused(phone, {undo: {of: done['Рівна'].id}}, 'changed');
+    await phone.page.evaluate(() => { delete SUBS_ON['Рівна|300'].amount; saveSubs(); });
+    for (const name of ['Давня', 'Забута', 'Оренда', 'Рівна']) {
+      await ok(phone, {undo: {of: done[name].id}});
+      assert.deepEqual(JSON.parse(await subs(phone)), JSON.parse(done[name].was), name + ': скасовано');
+    }
+
+    /* Людина тим часом править іншу підписку: її правка не губиться. */
+    await phone.page.evaluate(() => { window.__ph.during = () => { SUBS_MAN.find(m => m.key === 'man:2').note = 'моє';
+      SUBS_OFF.add('Нова|1'); saveSubs(); }; });
+    await ok(phone, back(await keys(phone, 'Оренда')));
+    const mixed = await phone.page.evaluate(() => [SUBS_MAN.map(m => m.note), [...SUBS_OFF].sort()]);
+    assert.deepEqual(mixed, [['', 'моє'], ['Забута|250', 'Нова|1', 'Рівна|300']]);
+    await phone.page.waitForTimeout(500);
+    assert.deepEqual(await phone.page.evaluate(() => [...window.__ph.disk.subsOff].sort()), mixed[1], 'і на диску');
+    await finish();
+  }
+
+  /* ───── 8. Mac не смикається, налаштування ───── */
   {
     const phone = await open();
     await uiOpen(phone, P1);
@@ -609,4 +713,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, Налаштування — OK');
+console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, підписки, Налаштування — OK');

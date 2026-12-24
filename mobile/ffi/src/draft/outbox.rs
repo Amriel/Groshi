@@ -21,6 +21,8 @@ pub(crate) enum Slot {
     Invoice(String),
     Paid(String),
     Undo,
+    /// Відбиток підписки.
+    Restore(String),
 }
 
 impl Slot {
@@ -31,12 +33,17 @@ impl Slot {
             Slot::Invoice(_) => 2,
             Slot::Paid(_) => 3,
             Slot::Undo => 4,
+            Slot::Restore(_) => 5,
         }
     }
 
     pub fn target(&self) -> &str {
         match self {
-            Slot::Save(t) | Slot::Status(t) | Slot::Invoice(t) | Slot::Paid(t) => t,
+            Slot::Save(t)
+            | Slot::Status(t)
+            | Slot::Invoice(t)
+            | Slot::Paid(t)
+            | Slot::Restore(t) => t,
             Slot::Undo => "",
         }
     }
@@ -48,6 +55,7 @@ impl Slot {
             2 => Slot::Invoice(target),
             3 => Slot::Paid(target),
             4 => Slot::Undo,
+            5 => Slot::Restore(target),
             _ => return None,
         })
     }
@@ -73,7 +81,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// `name` — назва проєкту: дві однакові картки «Збереження» не розрізнити.
+    /// `name` — назва проєкту чи підписки: дві однакові картки «Збереження» не розрізнити.
     pub fn title(&self, name: &str) -> String {
         let of = |what: &str| match name {
             "" => what.to_string(),
@@ -85,6 +93,7 @@ impl Pending {
             Change::InvoiceCreate(i) => format!("Рахунок № {}", i.no),
             Change::InvoicePaid(p) => format!("Оплата рахунку № {}", p.no),
             Change::InvoiceDoc { no } => format!("Файл рахунку № {no}"),
+            Change::SubscriptionRestore(_) => of("Підписка"),
             Change::Undo { .. } => "Скасування зміни".into(),
         }
     }
@@ -109,9 +118,9 @@ impl Pending {
 #[derive(Clone)]
 pub(crate) struct Last {
     pub id: [u8; 16],
-    /// Проєкт, чию назву додати до назви зміни; порожньо — вона вже повна.
+    /// Проєкт чи підписка, чию назву додати до назви зміни; порожньо — вона вже повна.
     pub project: String,
-    /// «Кошторис», «Рахунок № …».
+    /// «Кошторис», «Рахунок № …», «Підписка».
     pub what: String,
     pub invoice: bool,
 }
@@ -126,6 +135,7 @@ impl Last {
             Change::ProjectStatus(s) => (Some(s.id.clone()), "Стан проєкту".into()),
             Change::InvoiceCreate(i) => (None, format!("Рахунок № {}", i.no)),
             Change::InvoicePaid(p) => (None, format!("Оплата рахунку № {}", p.no)),
+            Change::SubscriptionRestore(r) => (Some(r.key.clone()), "Підписка".into()),
             Change::InvoiceDoc { .. } | Change::Undo { .. } => (None, String::new()),
         };
         Last {
@@ -454,6 +464,7 @@ impl State {
             Change::InvoicePaid(_) => "Оплату позначено",
             Change::InvoiceDoc { .. } if file.is_some() => "Файл отримано",
             Change::InvoiceDoc { .. } => "Файл цього рахунку — лише на Mac",
+            Change::SubscriptionRestore(_) => "Підписку відновлено",
             Change::Undo { .. } => "Зміну скасовано",
         };
         match change {

@@ -47,9 +47,10 @@ final class Periods {
     var openDebtors: Set<String> = []
     var backOpen = false
 
-    /// «Підписки»: яка половина й місяць календаря; `nil` — поточний.
+    /// «Підписки»: яка половина, місяць календаря (`nil` — поточний) і чи розгорнуто вимкнені.
     var pays = PaysPart.subs
     var payMonth: String?
+    var offOpen = false
 
     /// «Інвестиції»: половина, вікно лінії й що вона показує — дохід чи вартість.
     var coins = false

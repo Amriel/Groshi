@@ -29,7 +29,7 @@ struct SettingsSheet: View {
                 caption("Mac і джерела")
                 sources
             }
-            Text(verbatim: "Змінити звідси можна лише кошториси й рахунки, і лише з дозволу на Mac. Банківських ключів на телефоні немає.")
+            Text(verbatim: "Звідси можна міняти кошториси й рахунки та відновлювати підписки, і лише з дозволу на Mac. Банківських ключів на телефоні немає.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textMute)
                 .fixedSize(horizontal: false, vertical: true)

@@ -1,10 +1,11 @@
-//! «Підписки»: свої, зупинені й схожі на підписки. Рахує й шукає їх Mac.
+//! «Підписки»: свої, зупинені, схожі на підписки й вимкнені. Рахує й шукає їх Mac.
 
 use phone_core::{Every, Op, Regular};
 
 use super::card::{money_row, row, CardRow};
 use super::pays::due;
 use super::{Ledger, View};
+use crate::draft::outbox::ENABLE;
 use crate::money::{sum, Cents, Sum, Tone};
 use crate::when::{plural, Date};
 
@@ -20,6 +21,10 @@ pub struct Regulars {
     pub active: Vec<RegularRow>,
     pub stopped: Vec<RegularRow>,
     pub finds: Vec<RegularRow>,
+    /// Вимкнені на Mac; зі старим Mac порожньо.
+    pub off: Vec<RegularRow>,
+    /// «3 підписки».
+    pub off_count: String,
 }
 
 #[derive(uniffi::Record)]
@@ -49,6 +54,26 @@ pub struct RegularCard {
     pub ops: Option<String>,
     /// Привʼязаних операцій немає: шукати за назвою, як Mac.
     pub by_name: bool,
+    /// `None` — повертати нічого або Mac ще не вміє.
+    pub restore: Option<Restoring>,
+}
+
+/// Як повернути вимкнену чи зупинену.
+#[derive(uniffi::Record)]
+pub struct Restoring {
+    /// Свіжих списань немає: дату наступного мусить назвати людина.
+    pub asks: bool,
+    /// Дата, яку апка й так вважала б наступною: на ній відкривається календар.
+    pub next: Option<String>,
+    /// Чому зараз не можна.
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Own,
+    Find,
+    Off,
 }
 
 fn every(period: Every) -> &'static str {
@@ -82,11 +107,13 @@ fn sums(v: &View, r: &Regular) -> (Option<Sum>, Option<Sum>) {
     }
 }
 
-fn line(v: &View, r: &Regular, find: bool) -> RegularRow {
-    let next = date(r.next.as_ref()).filter(|_| r.live);
+fn line(v: &View, r: &Regular, kind: Kind) -> RegularRow {
+    // У вимкненої `live` каже лише, що списання свіжі: наступного вона не чекає.
+    let live = r.live && kind != Kind::Off;
+    let next = date(r.next.as_ref()).filter(|_| live);
     let every = every(r.period);
-    let sub = match (r.live, find, &r.conf) {
-        (_, true, Some(conf)) => format!("{every}, впевненість {conf}"),
+    let sub = match (live, kind, &r.conf) {
+        (_, Kind::Find, Some(conf)) => format!("{every}, впевненість {conf}"),
         (false, ..) => match date(r.last.as_ref()) {
             Some(last) => format!("{every}, востаннє {}", last.day_month(v.today)),
             None => every.into(),
@@ -115,7 +142,7 @@ pub(super) fn build(l: &Ledger, now: i64) -> Regulars {
         s.subs
             .iter()
             .filter(|r| r.live == live)
-            .map(|r| line(&v, r, false))
+            .map(|r| line(&v, r, Kind::Own))
             .collect()
     };
     let (active, stopped) = (lines(true), lines(false));
@@ -129,6 +156,7 @@ pub(super) fn build(l: &Ledger, now: i64) -> Regulars {
         text = format!("{text}, {off}");
     }
     let month = s.subs_month.unwrap_or(0.0);
+    let off = s.subs_off.as_deref().unwrap_or_default();
     Regulars {
         known: s.subs_month.is_some(),
         month: v.money.plain(month),
@@ -137,15 +165,36 @@ pub(super) fn build(l: &Ledger, now: i64) -> Regulars {
         count: text,
         active,
         stopped,
-        finds: s.finds.iter().map(|r| line(&v, r, true)).collect(),
+        finds: s.finds.iter().map(|r| line(&v, r, Kind::Find)).collect(),
+        off: off.iter().map(|r| line(&v, r, Kind::Off)).collect(),
+        off_count: count(off.len(), "підписка", "підписки", "підписок"),
     }
 }
 
-fn find<'a>(l: &'a Ledger, key: &str) -> Option<(&'a Regular, bool)> {
-    let of = |list: &'a [Regular]| list.iter().find(|r| r.key == key);
-    of(&l.snap.subs)
-        .map(|r| (r, false))
-        .or_else(|| of(&l.snap.finds).map(|r| (r, true)))
+fn find<'a>(l: &'a Ledger, key: &str) -> Option<(&'a Regular, Kind)> {
+    let off = l.snap.subs_off.as_deref().unwrap_or_default();
+    [
+        (&l.snap.subs[..], Kind::Own),
+        (&l.snap.finds, Kind::Find),
+        (off, Kind::Off),
+    ]
+    .into_iter()
+    .find_map(|(list, kind)| Some((list.iter().find(|r| r.key == key)?, kind)))
+}
+
+/// Повернути можна зупинену чи вимкнену, і лише коли Mac це вміє: старий про
+/// вимкнені не каже нічого.
+fn restoring(l: &Ledger, v: &View, r: &Regular, kind: Kind) -> Option<Restoring> {
+    l.snap.subs_off.as_ref()?;
+    if kind == Kind::Find || kind == Kind::Own && r.live {
+        return None;
+    }
+    let next = date(r.next.as_ref()).filter(|d| *d >= v.today);
+    Some(Restoring {
+        asks: !r.live,
+        next: next.map(crate::draft::iso),
+        why: (!l.snap.can_change).then(|| format!("Зміни з телефона вимкнені. {ENABLE}")),
+    })
 }
 
 /// Місця операцій підписки у знімку, за зростанням.
@@ -171,10 +220,12 @@ pub(super) fn op_row(v: &View, r: &Regular) -> CardRow {
 
 pub(super) fn card(l: &Ledger, now: i64, key: &str) -> Option<RegularCard> {
     let v = l.view(now);
-    let (r, find) = find(l, key)?;
+    let (r, kind) = find(l, key)?;
     let mut rows = Vec::new();
     let day = |d: Date| d.day_month(v.today);
-    if !r.live {
+    if kind == Kind::Off {
+        rows.push(row("Стан", "вимкнена"));
+    } else if !r.live {
         rows.push(row("Стан", "зупинена"));
     } else if let Some(next) = date(r.next.as_ref()) {
         let text = format!("{}, {}", day(next), due(next, v.today));
@@ -215,8 +266,9 @@ pub(super) fn card(l: &Ledger, now: i64, key: &str) -> Option<RegularCard> {
         sum,
         own,
         rows,
-        find,
+        find: kind == Kind::Find,
         ops,
         by_name,
+        restore: restoring(l, &v, r, kind),
     })
 }

@@ -506,6 +506,33 @@ impl Live {
         self.done("стан скасовано", self.drafts.prepare_undo(l))?;
         let l = self.ledger()?;
         check("стан повернувся", state(&l) == Some(ProjectState::Done))?;
+
+        println!("— підписки");
+        let ask = |key: String, next: Option<String>| {
+            let l = self.ledger()?;
+            self.drafts.prepare_restore(l, key, next, now()).map_err(e)
+        };
+        let l = self.ledger()?;
+        let had = l.regulars(now());
+        for row in &had.off {
+            let card = l.regular_card(now(), row.key.clone());
+            let back = card.and_then(|c| c.restore).ok_or("не відновлюється")?;
+            println!("  «{}», питає дату: {}", row.title, back.asks);
+            let out = ask(row.key.clone(), back.next.filter(|_| back.asks))?;
+            check("відновлено", self.send(&out)?.kind == SentKind::Done)?;
+            check("повтор безпечний", self.send(&out)?.kind == SentKind::Done)?;
+            let on = self.ledger()?.regulars(now()).active;
+            check("тепер активна", on.iter().any(|r| r.key == row.key))?;
+        }
+        let l = self.ledger()?;
+        let last = had.off.last().ok_or("немає вимкнених")?;
+        check("вимкнених не лишилося", l.regulars(now()).off.is_empty())?;
+        self.done("відновлення скасовано", self.drafts.prepare_undo(l))?;
+        let off = self.ledger()?.regulars(now()).off;
+        check(
+            "вимкнена знову лише остання",
+            off.len() == 1 && off.iter().all(|r| r.key == last.key),
+        )?;
         println!("усе збіглося");
         Ok(())
     }

@@ -151,6 +151,7 @@ fn subs(ledger: &Ledger, now: i64) {
         ("active", r.active),
         ("stopped", r.stopped),
         ("find", r.finds),
+        ("off", r.off),
     ];
     for (kind, list) in lists {
         for r in list {

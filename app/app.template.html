@@ -6280,6 +6280,14 @@ function subOff(key){
   SUBS_OFF.add(key); saveSubs(); renderSubs();
   appToast(`«${s.merchant}» вимкнено · повернути можна в «Вимкнені»`);
 }
+/* Саме повернення, на переданих даних: кнопка дає справжні, команда з телефона —
+   копії, які ще мають лягти на диск. Дата останнього списання потрібна лише
+   там, де свіжих списань немає. */
+function subBack(w, key, last){
+  w.subsOff = w.subsOff.filter(k=>k!==key);
+  if(key.startsWith('man:')){ const m = w.subsMan.find(x=>x.key===key); if(m && last) m.last = last; }
+  else w.subsOn[key] = Object.assign({}, w.subsOn[key], last ? {last} : {});
+}
 /* Повернути вимкнену чи зупинену. Якщо списання й так свіжі, питати нема
    чого; інакше потрібна дата наступного — без неї підписка повернулась би
    одразу «зупиненою» й поза сумою місяця. */
@@ -6296,9 +6304,9 @@ async function subRestore(key){
     if(!r) return;
     last = subLastFromNext(s.period, parseDateUA(r.next));
   }
-  SUBS_OFF.delete(key);
-  if(key.startsWith('man:')){ const m = SUBS_MAN.find(x=>x.key===key); if(m && last) m.last = last; }
-  else SUBS_ON[key] = Object.assign({}, SUBS_ON[key], last ? {last} : {});
+  const w = { subsOn:SUBS_ON, subsMan:SUBS_MAN, subsOff:[...SUBS_OFF] };
+  subBack(w, key, last);
+  SUBS_OFF = new Set(w.subsOff);
   saveSubs(); renderSubs();
   appToast(`«${s.merchant}» знову серед ваших підписок`);
 }
@@ -10798,21 +10806,33 @@ function phoneEstimates(date){
     next_invoice: invcNo() };
 }
 
-/* «Підписки» для телефона: свої й знайдені, тими самими функціями, що й екран.
+/* Ключ містить назву мерчанта, тож на телефон їде лише відбиток. Дві дрібні суми
+   одного мерчанта округлюються в однаковий ключ — другій додаємо номер. */
+function phoneSubMark(){
+  const times = new Map();
+  return key => {
+    const n = times.get(key) || 0;
+    times.set(key, n + 1);
+    return hash16(key + (n ? '#' + n : ''));
+  };
+}
+/* Підписка за відбитком із телефона: той самий порядок, що й у phoneSubs(). */
+function phoneSubBy(key){
+  const mark = phoneSubMark();
+  return [...subsMine(), ...subsCandidates(), ...subsOffList()].find(s => mark(s.key) === key);
+}
+
+/* «Підписки» для телефона: свої, знайдені й вимкнені, тими самими функціями, що й екран.
    `place` — справжній id операції → її місце у знімку: не кожен id телефону
    годиться, а місце є завжди. */
 function phoneSubs(mine, place, date){
   const num = v => Number.isFinite(v) ? v : null;
-  const times = new Map();
+  const mark = phoneSubMark();
   const one = (s, found) => {
-    /* Ключ містить назву мерчанта, тож їде лише відбиток. Дві дрібні суми одного
-       мерчанта округлюються в однаковий ключ — другій додаємо номер. */
-    const n = times.get(s.key) || 0;
-    times.set(s.key, n + 1);
     const own = s.ccy !== 'UAH' && /^[A-Z]{3}$/.test(s.ccy || '') && s.famt > 0 && Number.isFinite(s.famt);
     /* Без курсу в `amount` лишилася стара гривня: краще «невідомо». */
     const lost = subNoFx(s);
-    return { key: hash16(s.key + (n ? '#' + n : '')), name: phoneStr(s.merchant), cat: phoneStr(s.cat),
+    return { key: mark(s.key), name: phoneStr(s.merchant), cat: phoneStr(s.cat),
       period: perOf(s.period).k, amount: lost ? null : num(s.amount),
       orig: own ? { amount:s.famt, ccy:s.ccy } : null, month: lost ? null : num(perMonth(s)),
       last: date(s.last), next: date(s.next), live: s.live !== undefined ? !!s.live : isLive(s),
@@ -10822,6 +10842,7 @@ function phoneSubs(mine, place, date){
   const sum = subsTotals(mine);
   return { subs: mine.slice(0, 500).map(s => one(s, false)),
     finds: subsCandidates().slice(0, 500).map(s => one(s, true)),
+    subs_off: subsOffList().slice(0, 500).map(s => one(s, false)),
     subs_month: num(sum.month), subs_year: num(sum.year) };
 }
 

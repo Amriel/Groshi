@@ -91,6 +91,7 @@ fn solo(s: &mut Snapshot) {
     s.calendar = None;
     s.subs.clear();
     s.finds.clear();
+    s.subs_off = None;
     (s.subs_month, s.subs_year) = (None, None);
     s.invest = None;
     for p in &mut s.positions {
@@ -121,6 +122,7 @@ fn empty(s: &mut Snapshot) {
     s.pays.clear();
     s.subs.clear();
     s.finds.clear();
+    s.subs_off = Some(Vec::new());
     (s.subs_month, s.subs_year) = (Some(0.0), Some(0.0));
     s.positions.clear();
     s.invest = None;
@@ -549,6 +551,13 @@ fn edge(s: &mut Snapshot) {
         conf: None,
         ops: vec![0],
     });
+    if let (Some(off), Some(long)) = (&mut s.subs_off, s.subs.last()) {
+        off.push(Regular {
+            key: "5d8fa2165d8fa216".into(),
+            live: false,
+            ..long.clone()
+        });
+    }
     s.capital.total = 48_765_432.0;
     let mut card = s.positions.last().and_then(|p| p.card.clone());
     if let Some(c) = &mut card {

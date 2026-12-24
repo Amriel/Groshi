@@ -8,7 +8,7 @@ private let now: Int64 = 1_797_923_640
 struct SubsTests {
     private func row(_ ledger: Ledger, _ title: String) -> RegularRow? {
         let subs = ledger.regulars(now: now)
-        return (subs.active + subs.stopped + subs.finds).first { $0.title == title }
+        return (subs.active + subs.stopped + subs.finds + subs.off).first { $0.title == title }
     }
 
     /// Скільки обіцяє кнопка картки, стільки й покажуть «Операції».
@@ -44,6 +44,44 @@ struct SubsTests {
         periods.payMonth = "2026-11"
         let shown = ledger.payMonth(now: january, ym: periods.payMonth)
         #expect(shown.ym == "2026-11" && !shown.current)
+    }
+
+    /// Повна дорога: команда, відповідь, новий знімок, скасування.
+    @Test func switchedOffReturnsAndCanBeUndone() async throws {
+        let rig = Rig()
+        rig.phone.mac = demoPhone(name: "ok")
+        await rig.model.activated()
+        let desk = try #require(rig.model.desk)
+        for (title, next) in [("Кіно вдома", nil), ("Старий хостинг", "2027-01-15"), ("Журнал «Поле»", "2027-01-20")] {
+            let ledger = try #require(rig.model.ledger)
+            let key = try #require(row(ledger, title)).key
+            let back = try #require(ledger.regularCard(now: now, key: key)?.restore)
+            #expect(back.asks == (next != nil) && back.why == nil)
+            rig.model.presentRegular(key, in: ledger, periods: Periods(), tab: .constant(.pays))
+            await desk.send(.restore(key)) { try $0.prepareRestore(ledger: ledger, key: key, next: next, now: now) }
+            #expect(desk.notice == Desk.Notice(text: Phrase(text: "Підписку відновлено", hidden: "Підписку відновлено"), good: true))
+            #expect(rig.model.sheet?.id == "sub-\(key)")
+            let fresh = try #require(rig.model.ledger)
+            #expect(fresh.regularCard(now: now, key: key)?.restore == nil)
+            #expect(fresh.regulars(now: now).active.contains { $0.key == key })
+        }
+        let ledger = try #require(rig.model.ledger)
+        #expect(ledger.regulars(now: now).off.isEmpty)
+        #expect(desk.undo(ledger)?.subscription == true)
+        await desk.send(.undo) { try $0.prepareUndo(ledger: ledger) }
+        #expect(try #require(rig.model.ledger).regulars(now: now).stopped.map(\.title) == ["Журнал «Поле»"])
+    }
+
+    @Test func switchOnTheMacDecidesWhetherToOffer() async throws {
+        let rig = Rig()
+        rig.phone.mac = demoPhone(name: "locked")
+        await rig.model.activated()
+        let ledger = try #require(rig.model.ledger)
+        let key = try #require(row(ledger, "Кіно вдома")).key
+        #expect(ledger.regularCard(now: now, key: key)?.restore?.why?.contains("Налаштування") == true)
+        let desk = try #require(rig.model.desk)
+        #expect(await desk.send(.restore(key)) { try $0.prepareRestore(ledger: ledger, key: key, next: nil, now: now) } == nil)
+        #expect(desk.notice?.good == false)
     }
 
     @Test func sheetOpensOnlyForAKnownSubscription() async throws {

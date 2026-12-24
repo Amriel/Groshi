@@ -205,6 +205,26 @@ fn every_demo_scenario_can_be_walked() {
     let sent = send(&f);
     assert_eq!(sent.kind, SentKind::Done);
     assert!(sent.file.is_some());
+
+    // Вимкнена підписка: повернути й скасувати.
+    let phone = demo_phone("ok".into()).unwrap();
+    let d = phone.drafts(Vec::new()).unwrap();
+    let l = phone.fetch().unwrap().ledger;
+    let before = l.regulars(NOW);
+    for row in &before.off {
+        let l = phone.fetch().unwrap().ledger;
+        let next = Some("2027-01-05".into());
+        let out = d.prepare_restore(l, row.key.clone(), next, NOW).unwrap();
+        assert_eq!(phone.send(d.clone(), out.request).kind, SentKind::Done);
+    }
+    let after = phone.fetch().unwrap().ledger.regulars(NOW);
+    assert!(after.off.is_empty());
+    assert_eq!(after.active.len(), before.active.len() + before.off.len());
+    let l = phone.fetch().unwrap().ledger;
+    let undo = d.prepare_undo(l).unwrap();
+    assert_eq!(phone.send(d, undo.request).kind, SentKind::Done);
+    assert_eq!(phone.fetch().unwrap().ledger.regulars(NOW).off.len(), 1);
+
     let l = demo_phone("locked".into()).unwrap().fetch().unwrap().ledger;
     assert!(!l.projects(ProjectFilter::All, None).can_change);
 }

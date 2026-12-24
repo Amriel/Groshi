@@ -19,7 +19,8 @@ fn names(rows: &[RegularRow]) -> Vec<&str> {
 
 fn card(l: &Ledger, now: i64, title: &str) -> RegularCard {
     let r = l.regulars(now);
-    let mut all = r.active.iter().chain(&r.stopped).chain(&r.finds);
+    let all = [&r.active, &r.stopped, &r.finds, &r.off];
+    let mut all = all.into_iter().flatten();
     let key = all.find(|r| r.title == title).unwrap().key.clone();
     l.regular_card(now, key).unwrap()
 }
@@ -200,6 +201,58 @@ fn card_tells_what_the_mac_tells() {
     assert_eq!(c.ops.as_deref(), Some("Показати 3 операції"));
     assert!(shown(&c.rows).contains(&"Впевненість: середня".to_string()));
     assert!(l.regular_card(now, "0".repeat(16)).is_none());
+}
+
+#[test]
+fn switched_off_ones_are_listed_and_say_how_to_return() {
+    let (_, now) = demo();
+    let mut s = snap();
+    s.can_change = true;
+    let l = ledger(s);
+    let r = l.regulars(now);
+    assert_eq!(names(&r.off), ["Кіно вдома", "Старий хостинг"]);
+    assert_eq!(r.off_count, "2 підписки");
+    assert_eq!(r.count, "6 активних, 1 зупинена", "вимкнені не рахуються");
+    // Списання свіжі, та наступного вимкнена не чекає: дати ліворуч немає.
+    assert_eq!(r.off[0].sub, "щомісяця, востаннє 11 грудня");
+    assert!(r.off[0].day.is_empty());
+
+    let c = card(&l, now, "Кіно вдома");
+    assert_eq!(shown(&c.rows)[0], "Стан: вимкнена");
+    assert!(!shown(&c.rows).iter().any(|r| r.starts_with("Наступне")));
+    let back = c.restore.unwrap();
+    assert!(!back.asks && back.why.is_none());
+    let back = card(&l, now, "Старий хостинг").restore.unwrap();
+    assert!(back.asks);
+    assert_eq!(back.next.as_deref(), Some("2027-01-04"));
+    assert!(card(&l, now, "Журнал «Поле»").restore.unwrap().asks);
+    for name in ["Оренда", "Супермаркет «Лан»"] {
+        assert!(card(&l, now, name).restore.is_none(), "{name}");
+    }
+
+    // Перемикач на Mac вимкнено: кнопки немає, є пояснення.
+    let locked = ledger(snap());
+    let why = card(&locked, now, "Кіно вдома").restore.unwrap().why;
+    assert!(why.unwrap().contains("Налаштування"));
+
+    // Старий Mac команди не знає: зупинена виглядає, як і раніше.
+    let mut s = snap();
+    (s.can_change, s.subs_off) = (true, None);
+    let old = ledger(s);
+    assert!(card(&old, now, "Журнал «Поле»").restore.is_none());
+    assert!(old.regulars(now).off.is_empty());
+}
+
+#[test]
+fn next_charge_is_picked_only_from_today_on() {
+    let (l, now) = demo();
+    let december = l.coming_month("2026-12".into(), now);
+    let on: Vec<u32> = december.days.iter().filter(|d| d.on).map(|d| d.n).collect();
+    assert_eq!((on.first(), on.last()), (Some(&22), Some(&31)));
+    assert!(december.prev.is_none());
+    let january = l.coming_month("2027-01".into(), now);
+    assert!(january.days.iter().all(|d| d.on));
+    assert_eq!(january.prev.as_deref(), Some("2026-12"));
 }
 
 #[test]

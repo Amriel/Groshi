@@ -591,45 +591,13 @@ impl Ledger {
     /// можна будь-який день, який прийме `Order::check`. Сьогодні — за
     /// календарем Mac.
     pub fn any_month(&self, ym: String, now: i64) -> CalMonth {
-        // Далі чотирьох знаків року дата команди не буває.
-        const FIRST: Month = Month { y: 0, m: 1 };
-        const LAST: Month = Month { y: 9999, m: 12 };
-        let Some(month) = Month::parse(&ym) else {
-            return CalMonth {
-                ym,
-                title: String::new(),
-                lead: 0,
-                days: Vec::new(),
-                prev: None,
-                next: None,
-            };
-        };
+        self.month_from(ym, now, None)
+    }
+
+    /// Те саме для дати, яка ще попереду: минулі дні вибрати не можна.
+    pub fn coming_month(&self, ym: String, now: i64) -> CalMonth {
         let today = Date::at(self.not_before(now), self.snap.utc_min);
-        let days = (1..=month.len())
-            .map(|d| {
-                let date = Date {
-                    y: month.y,
-                    m: month.m,
-                    d,
-                };
-                CalDay {
-                    iso: crate::draft::iso(date),
-                    n: u32::try_from(d).unwrap_or(0),
-                    on: true,
-                    today: date == today,
-                    level: 0.0,
-                    spoken: format!("{}, {}", date.full(), date.weekday()),
-                }
-            })
-            .collect();
-        CalMonth {
-            title: format!("{} {}", month.title(), month.y),
-            lead: u32::try_from((first_day(month).days() + 3).rem_euclid(7)).unwrap_or(0),
-            days,
-            prev: (month > FIRST).then(|| month.prev().key()),
-            next: (month < LAST).then(|| month.next().key()),
-            ym,
-        }
+        self.month_from(ym, now, Some(today))
     }
 
     /// Новіші роки перші: шторка відкривається біля них.
@@ -655,5 +623,50 @@ impl Ledger {
                     .collect(),
             })
             .collect()
+    }
+}
+
+impl Ledger {
+    /// `from` — перший день, який можна вибрати; без нього — будь-який.
+    fn month_from(&self, ym: String, now: i64, from: Option<Date>) -> CalMonth {
+        // Далі чотирьох знаків року дата команди не буває.
+        const FIRST: Month = Month { y: 0, m: 1 };
+        const LAST: Month = Month { y: 9999, m: 12 };
+        let Some(month) = Month::parse(&ym) else {
+            return CalMonth {
+                ym,
+                title: String::new(),
+                lead: 0,
+                days: Vec::new(),
+                prev: None,
+                next: None,
+            };
+        };
+        let today = Date::at(self.not_before(now), self.snap.utc_min);
+        let days = (1..=month.len())
+            .map(|d| {
+                let date = Date {
+                    y: month.y,
+                    m: month.m,
+                    d,
+                };
+                CalDay {
+                    iso: crate::draft::iso(date),
+                    n: u32::try_from(d).unwrap_or(0),
+                    on: from.is_none_or(|from| date >= from),
+                    today: date == today,
+                    level: 0.0,
+                    spoken: format!("{}, {}", date.full(), date.weekday()),
+                }
+            })
+            .collect();
+        CalMonth {
+            title: format!("{} {}", month.title(), month.y),
+            lead: u32::try_from((first_day(month).days() + 3).rem_euclid(7)).unwrap_or(0),
+            days,
+            prev: (month > from.map_or(FIRST, |d| d.month())).then(|| month.prev().key()),
+            next: (month < LAST).then(|| month.next().key()),
+            ym,
+        }
     }
 }

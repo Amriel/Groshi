@@ -305,6 +305,8 @@ pub(crate) fn field_name(field: &str) -> &'static str {
         "eur" => "Курс євро",
         "open" => "Неоплачені рахунки",
         "id" | "mark" | "project" => "Проєкт",
+        "next" => "Наступне списання",
+        "key" => "Підписка",
         _ => "Зміна",
     }
 }

@@ -104,7 +104,7 @@ fn empty_app() {
         "cats": [], "months": [], "ops": [], "pays": [], "positions": [], "invoices": [], "debts": [],
         "mccs": [], "accounts": [], "forecast": null, "detail_from": null,
         "projects": [], "templates": [], "clients": [], "profiles": [], "work_types": [],
-        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_month": null,
+        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_off": [], "subs_month": null,
         "subs_year": null, "invest": null, "debts_back": [], "fop": null, "advisor": null
     });
     let got = prep(&v).unwrap();
@@ -179,6 +179,7 @@ fn missing_option_field_rejected() {
         ("/subs/0", "orig"),
         ("/subs/0", "note"),
         ("/finds/0", "conf"),
+        ("/subs_off/0", "last"),
     ] {
         let mut v = demo();
         key(&mut v, parent, name, None);
@@ -227,6 +228,7 @@ fn nan_and_bad_date_rejected() {
         ("/fop/pay", "fop.pay"),
         ("/subs/0/last", "subs.0.last"),
         ("/finds/0/next", "finds.0.next"),
+        ("/subs_off/0/next", "subs_off.0.next"),
     ] {
         for wrong in ["22.12.2026", "2026-02-30", "2027-02-29", "2026-+2-22", ""] {
             let mut v = demo();
@@ -264,6 +266,7 @@ fn other_values_are_checked() {
         ),
         ("/subs/0/key", "subs.0.key", json!("Інтернет|350")),
         ("/finds/0/key", "finds.0.key", json!("")),
+        ("/subs_off/1/key", "subs_off.1.key", json!("Хостинг|415")),
         (
             "/subs/4/orig",
             "subs.4.orig.ccy",
@@ -424,13 +427,15 @@ fn every_text_field_is_masked() {
         "/subs/0/why",
         "/finds/0/name",
         "/finds/0/conf",
+        "/subs_off/0/name",
+        "/subs_off/0/note",
     ] {
         set(&mut v, pointer, json!(format!("x {IBAN}")));
     }
     let bytes = prepare(&v.to_string(), NOW, NONE).unwrap();
     let text = std::str::from_utf8(bytes.as_bytes()).unwrap();
     assert!(!text.contains("1234567"), "{text}");
-    assert_eq!(text.matches("x •••").count(), 29);
+    assert_eq!(text.matches("x •••").count(), 31);
 }
 
 #[test]
@@ -845,11 +850,20 @@ fn subscription_periods_are_those_of_the_mac() {
 #[test]
 fn copy_made_before_subscriptions_still_opens() {
     let mut v = demo();
-    for name in ["calendar", "subs", "finds", "subs_month", "subs_year"] {
+    for name in [
+        "calendar",
+        "subs",
+        "finds",
+        "subs_off",
+        "subs_month",
+        "subs_year",
+    ] {
         key(&mut v, "", name, None);
     }
     let got = read(v.to_string().as_bytes()).unwrap();
     assert!(got.calendar.is_none() && got.subs.is_empty() && got.finds.is_empty());
+    // Саме `None`, а не порожній список: старий Mac команди «відновити» не знає.
+    assert!(got.subs_off.is_none());
     assert_eq!((got.subs_month, got.subs_year), (None, None));
     assert!(bad(&v).contains("calendar"));
 }
@@ -860,8 +874,11 @@ fn too_many_subscriptions_are_rejected() {
     let one = v["finds"][0].clone();
     set(&mut v, "/finds", Value::Array(vec![one.clone(); 500]));
     assert!(prep(&v).is_ok());
-    set(&mut v, "/finds", Value::Array(vec![one; 501]));
+    set(&mut v, "/finds", Value::Array(vec![one.clone(); 501]));
     assert!(bad(&v).ends_with("finds"));
+    let mut v = accepted_demo();
+    set(&mut v, "/subs_off", Value::Array(vec![one; 501]));
+    assert!(bad(&v).ends_with("subs_off"));
 }
 
 #[test]

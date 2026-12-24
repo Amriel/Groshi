@@ -391,7 +391,7 @@ PHONE_HTML = """  <div class="setbox" id="phoneBox" hidden>
     <div class="setgrp" id="phoneChangeRow" hidden>
       <label class="setrow">
         <div class="setrt"><b class="setrn" id="rnPhoneChange">Дозволити зміни з телефона</b>
-          <div class="setrd">Телефон зможе змінювати кошториси й виставляти рахунки. Переказувати гроші, бачити ключі чи міняти ваші реквізити — ні</div></div>
+          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки й повертати вимкнені підписки. Переказувати гроші, бачити ключі чи міняти ваші реквізити — ні</div></div>
         <input type="checkbox" id="phoneChangeSw" class="sw" role="switch" aria-labelledby="rnPhoneChange">
       </label>
       <label class="setrow">
@@ -1735,10 +1735,11 @@ const phcCopy = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v))
 
 /* ── копії даних і перенесення в памʼять ── */
 const phcWorld = () => phcCopy({ projects: PROJ, invcLog: INVCLOG, clientsDB: CLIENTS, invSeq: INVSEQ,
+  subsOn: SUBS_ON, subsOff: [...SUBS_OFF], subsMan: SUBS_MAN,
   bizCur: store.get('bizCur', null), projFold: [...PJ_FOLD], phoneDone: store.get('phoneDone', []) });
 const phcSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const phcObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-const phcKey = x => phcObj(x) ? x.id ?? x.no ?? (x.t === undefined ? undefined : x.t + '|' + x.txt) : undefined;
+const phcKey = x => phcObj(x) ? x.id ?? x.no ?? x.key ?? (x.t === undefined ? undefined : x.t + '|' + x.txt) : undefined;
 
 /* Тристороннє злиття: те, що команда змінила (was → now), переноситься в cur на
    місці (обробники тримають ті самі обʼєкти); те, що людина тим часом змінила
@@ -1782,12 +1783,14 @@ function phcCommit(was, now, written){
     if(phcSame(was[k], now[k])) continue;
     if(k === 'phoneDone') put(k, now[k], now[k]);
     else if(k === 'bizCur'){ if(phcSame(store.get(k, null), was[k])) put(k, now[k], now[k]); }
-    else if(k === 'projFold'){
-      was[k].filter(c => !now[k].includes(c)).forEach(c => PJ_FOLD.delete(c));
-      now[k].filter(c => !was[k].includes(c)).forEach(c => PJ_FOLD.add(c));
-      put(k, [...PJ_FOLD], now[k]);
+    else if(k === 'projFold' || k === 'subsOff'){
+      const live = k === 'subsOff' ? SUBS_OFF : PJ_FOLD;
+      was[k].filter(c => !now[k].includes(c)).forEach(c => live.delete(c));
+      now[k].filter(c => !was[k].includes(c)).forEach(c => live.add(c));
+      put(k, [...live], now[k]);
     } else {
-      const live = { projects: PROJ, invcLog: INVCLOG, clientsDB: CLIENTS, invSeq: INVSEQ }[k];
+      const live = { projects: PROJ, invcLog: INVCLOG, clientsDB: CLIENTS, invSeq: INVSEQ,
+        subsOn: SUBS_ON, subsMan: SUBS_MAN }[k];
       const got = phcMerge(live, was[k], now[k]);
       if(got !== live){                  // список без ключів: заміна цілком, теж на місці
         if(Array.isArray(live)) live.splice(0, live.length, ...got);
@@ -1796,6 +1799,7 @@ function phcCommit(was, now, written){
       put(k, live, now[k]);
     }
   }
+  _txSub = null;                       // «операція → підписка» рахується з тих самих правок
 }
 
 /* Те, що вже набране в полі кошторису, але Mac ще не прийняв (подія change не
@@ -1999,6 +2003,20 @@ const PHC_OPS = {
     return { receipt: phcMoney(inv), doc: phcDoc(inv) || phcNo('missing') };
   },
 
+  /* Телефон називає підписку відбитком і каже, якою її бачила людина. Списання могли
+     прийти чи підписку могли повернути вже після знімка: тоді дата, яку вибрали,
+     нічого не означає, і телефон має показати нове. */
+  subscription_restore(w, a){
+    const s = phoneSubBy(a.key) || phcNo('missing');
+    if(!!s.off !== a.off || !s.confirmed || (!s.off && s.live) || s.live !== (a.next == null)) phcNo('changed');
+    const next = a.next == null ? null : phcDate(a.next, 'next');
+    if(next && next < todayISO()) phcNo('invalid', 'next');
+    const u = { key: s.key, was: phcSub(w, s.key) };
+    subBack(w, s.key, next && subLastFromNext(s.period, next));
+    u.now = phcSub(w, s.key);
+    return { receipt: {}, entry: { name: s.merchant, was: s.off ? 'off' : 'stopped', now: 'on', u } };
+  },
+
   undo(w, a){
     const e = w.phoneDone.find(x => x.id === a.of);
     if(!e) phcNo('missing');
@@ -2006,6 +2024,10 @@ const PHC_OPS = {
     return { receipt, entry: { of: a.of, kind: e.k, name: e.name, was: e.now, now: e.was } };
   },
 };
+
+/* Усе, що про одну підписку памʼятає стан; `null` — запису немає. */
+const phcSub = (w, key) => phcCopy({ off: w.subsOff.includes(key),
+  own: (key.startsWith('man:') ? w.subsMan.find(m => m.key === key) : w.subsOn[key]) ?? null });
 
 /* Одна функція на скасування з телефона й кнопкою на Mac. Скасовується лише
    доти, доки те саме не змінили вдруге: інакше пізніша правка зникла б. */
@@ -2042,6 +2064,14 @@ const PHC_UNDO = {
     if(u.noTx === undefined) delete inv.noTx; else inv.noTx = u.noTx;
     if(p && u.was){ phcPutState(p, u.was); pjLog(p, `${PHC_BY}: ${inv.no} — зміну оплати скасовано`, true); }
     return phcMoney(inv);
+  },
+  subscription_restore(w, u){
+    if(!phcSame(phcSub(w, u.key), u.now)) phcNo('changed');
+    if(u.was.off) w.subsOff.push(u.key);
+    const at = w.subsMan.findIndex(m => m.key === u.key);
+    if(at >= 0) w.subsMan[at] = phcCopy(u.was.own);
+    else if(u.was.own) w.subsOn[u.key] = phcCopy(u.was.own); else delete w.subsOn[u.key];
+    return {};
   },
   /* Рахунок не видаляється (клієнт міг його вже отримати), і номер не
      повертається: новий стає «не рахується», замінені знову чекають. */
@@ -2108,7 +2138,8 @@ function phcJob(w, id, change){
 }
 
 const PHC_SAID = { project_save:'кошторис збережено', project_status:'стан проєкту змінено',
-  invoice_create:'рахунок виставлено', invoice_paid:'оплату оновлено', undo:'зміну скасовано' };
+  invoice_create:'рахунок виставлено', invoice_paid:'оплату оновлено',
+  subscription_restore:'підписку відновлено', undo:'зміну скасовано' };
 
 /* Поки йде запис зміни, знімок чекає: Rust відповідає телефонові одразу після
    диска, той тут же просить дані, і прохання випереджає phcCommit — телефон
@@ -2163,6 +2194,7 @@ function phcRedraw(){
   if(phcTyping()){ document.addEventListener('focusout', phcLater); return; }
   inboxRedraw();
   try{ bizUi(); }catch(e){}
+  try{ renderSubs(); }catch(e){}
   phcLogPaint();
 }
 
@@ -2174,9 +2206,11 @@ function phcLine(e){
   const paid = v => v ? 'оплачено ' + v : 'не оплачено';
   const st = v => PJ_ST[v] ? PJ_ST[v].n : '—';
   const bill = v => v ? `${fmt2(v.total)} ${v.ccy}` : '—';
+  const sub = v => ({ off:'вимкнена', stopped:'зупинена', on:'активна' })[v] || '—';
   const [title, show] = kind === 'project_status' ? ['Стан', st]
     : kind === 'invoice_paid' ? ['Оплата', paid]
-    : kind === 'invoice_create' ? ['Рахунок', bill] : ['Кошторис', sum];
+    : kind === 'invoice_create' ? ['Рахунок', bill]
+    : kind === 'subscription_restore' ? ['Підписка', sub] : ['Кошторис', sum];
   return { title: `${e.of ? 'Скасування: ' + title.toLowerCase() : title} · ${e.name}`,
     text: `${pjLogDate(e.at)} · ${show(e.was)} → ${show(e.now)}${e.undone ? ' · скасовано' : ''}` };
 }

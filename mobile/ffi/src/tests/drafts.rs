@@ -868,6 +868,77 @@ fn a_refused_undo_is_not_offered_again() {
     assert_eq!(sent.message.text, "Оплату знято");
 }
 
+const CINEMA: &str = "3b6d80f43b6d80f4";
+const HOSTING: &str = "4c7e91054c7e9105";
+const JOURNAL: &str = "c93e5a18c93e5a18";
+
+#[test]
+fn restoring_carries_what_was_seen_and_can_be_undone() {
+    let (d, l) = (drafts(), ledger(snap()));
+    let back = |l: &Arc<Ledger>, key: &str, next: Option<&str>| {
+        d.prepare_restore(l.clone(), key.into(), next.map(Into::into), NOW)
+    };
+    let sent = |out: &Outgoing| match &out.request.order.change {
+        Change::SubscriptionRestore(r) => (r.key.clone(), r.off, r.next.clone()),
+        other => panic!("{other:?}"),
+    };
+    // Списання свіжі: дату, навіть вибрану, не шлемо — Mac знає її краще.
+    let out = back(&l, CINEMA, Some("2027-01-20")).unwrap();
+    assert_eq!(sent(&out), (CINEMA.into(), true, None));
+    let out = back(&l, HOSTING, Some("2026-12-22")).unwrap();
+    let day = Some("2026-12-22".to_string());
+    assert_eq!(sent(&out), (HOSTING.into(), true, day.clone()));
+    let out = back(&l, JOURNAL, Some("2026-12-22")).unwrap();
+    assert_eq!(sent(&out), (JOURNAL.into(), false, day));
+
+    let why = |r: Result<Outgoing, DraftError>| match r.err() {
+        Some(DraftError::Refused { why }) => why,
+        other => panic!("{other:?}"),
+    };
+    let fresh = drafts();
+    let no = |l: &Arc<Ledger>, key: &str, next: Option<&str>| {
+        why(fresh.prepare_restore(l.clone(), key.into(), next.map(Into::into), NOW))
+    };
+    assert!(no(&l, HOSTING, None).contains("Виберіть дату"));
+    assert!(no(&l, HOSTING, Some("2026-12-21")).contains("минула"));
+    assert!(no(&l, HOSTING, Some("2027-02-30")).contains("Наступне списання"));
+    assert!(no(&l, "d40b6c72d40b6c72", None).contains("активна"));
+    assert!(no(&l, "ffffffffffffffff", None).contains("немає"));
+    let mut s = snap();
+    s.subs_off = None;
+    assert!(no(&ledger(s), JOURNAL, Some("2026-12-22")).contains("оновіть"));
+    let mut s = snap();
+    s.can_change = false;
+    assert!(no(&ledger(s), CINEMA, None).contains("вимкнені"));
+
+    // Черга з назвою переживає перезапуск, повтор іде з тим самим номером.
+    let d = restarted(&d);
+    let rows = d.unconfirmed(l.clone());
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Підписка «Кіно вдома»",
+            "Підписка «Старий хостинг»",
+            "Підписка «Журнал «Поле»»"
+        ]
+    );
+    for row in &rows {
+        let again = d.retry(row.handle.clone()).unwrap();
+        let told = answer(&d, &again.request, done(Receipt::default()));
+        assert_eq!(told.message.text, "Підписку відновлено");
+        assert!(told.refresh);
+    }
+    let undo = restarted(&d).undo(l.clone()).unwrap();
+    assert_eq!(undo.title, "Підписка «Журнал «Поле»»");
+    assert!(undo.subscription && undo.blocked.is_none());
+    let paid = d
+        .prepare_paid(l.clone(), "2026-038".into(), true, NOW)
+        .unwrap();
+    answer(&d, &paid.request, done(Receipt::default()));
+    assert!(!d.undo(l).unwrap().subscription);
+}
+
 #[test]
 fn only_real_edits_count_as_changes() {
     let (d, l) = (drafts(), ledger(snap()));

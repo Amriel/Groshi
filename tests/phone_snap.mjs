@@ -254,7 +254,11 @@ try {
     near(s.subs_month, 750, 'підписки на місяць', 0.01);
     near(s.subs_year, 9000, 'підписки на рік', 0.01);
     assert.ok(s.finds.length && s.finds.every(x => x.conf && x.live), 'знайдені — з упевненістю');
-    assert.ok([...s.subs, ...s.finds].every(x => /^[0-9a-f]{16}$/.test(x.key)));
+    /* Вимкнені — окремо: ні серед своїх, ні в сумах, ні в календарі */
+    assert.deepEqual(s.subs_off.map(x => [x.name, x.amount, x.live, x.note, x.ops.length]),
+      [['Кіно вдома', 199, true, null, 0], ['Старий хостинг', 415, false, 'поки без сайту', 3]]);
+    assert.ok(!s.subs_off.some(x => sub(x.name) || pay(x.name)));
+    assert.ok([...s.subs, ...s.finds, ...s.subs_off].every(x => /^[0-9a-f]{16}$/.test(x.key)));
     for (const f of s.finds)
       assert.ok(f.ops.length && f.ops.every(i => s.ops[i].title === f.name), f.name + ': операції саме цього мерчанта');
     assert.deepEqual([pay('Інтернет вдома').kind, pay('Інтернет вдома').amount, pay('Інтернет вдома').no], ['sub', -350, null]);

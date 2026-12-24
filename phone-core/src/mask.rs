@@ -803,6 +803,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         calendar,
         subs,
         finds,
+        subs_off,
         subs_month: _,
         subs_year: _,
         invest,
@@ -914,7 +915,10 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         why,
         conf,
         ops: _,
-    } in subs.iter_mut().chain(finds)
+    } in subs
+        .iter_mut()
+        .chain(finds)
+        .chain(subs_off.iter_mut().flatten())
     {
         hide(name);
         hide(cat);
