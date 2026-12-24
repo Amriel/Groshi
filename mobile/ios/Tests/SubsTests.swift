@@ -67,7 +67,7 @@ struct SubsTests {
         }
         let ledger = try #require(rig.model.ledger)
         #expect(ledger.regulars(now: now).off.isEmpty)
-        #expect(desk.undo(ledger)?.subscription == true)
+        #expect(desk.undo(ledger)?.place == .subscriptions)
         await desk.send(.undo) { try $0.prepareUndo(ledger: ledger) }
         #expect(try #require(rig.model.ledger).regulars(now: now).stopped.map(\.title) == ["Журнал «Поле»"])
     }
@@ -92,7 +92,7 @@ struct SubsTests {
             #expect(fresh.regulars(now: now).off.contains { $0.key == key })
         }
         let ledger = try #require(rig.model.ledger)
-        #expect(desk.undo(ledger)?.subscription == true)
+        #expect(desk.undo(ledger)?.place == .subscriptions)
         await desk.send(.undo) { try $0.prepareUndo(ledger: ledger) }
         #expect(try #require(rig.model.ledger).regulars(now: now).stopped.map(\.title) == ["Журнал «Поле»"])
     }

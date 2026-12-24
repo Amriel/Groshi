@@ -232,6 +232,11 @@ fn category_rules() {
     assert_eq!(cat(|c| c.like = Some("ат".into())), some("like"));
     assert_eq!(cat(|c| c.like = Some("атб".into())), None);
     assert_eq!(cat(|c| c.like = Some("ж".repeat(121))), some("like"));
+    // Цифра за цифрою так вгадали б номер, який сховала маска.
+    assert_eq!(cat(|c| c.like = Some("АЗС 1234".into())), None);
+    assert_eq!(cat(|c| c.like = Some("АЗС 12345".into())), some("like"));
+    assert_eq!(cat(|c| c.like = Some("4441".into())), some("like"));
+    assert_eq!(cat(|c| c.like = Some("UA12".into())), some("like"));
 }
 
 #[test]

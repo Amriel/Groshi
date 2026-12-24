@@ -130,9 +130,17 @@ struct OpsScreen: View {
             .accessibilityElement(children: .combine)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sumHeight = max(sumHeight, $0) }
             .frame(maxWidth: .infinity, minHeight: max(sumHeight, 36), alignment: .topLeading)
-            OrderButton(periods: periods) {
-                focused = false
-                model.presentOrder(periods)
+            HStack(spacing: 8) {
+                OrderButton(periods: periods) {
+                    focused = false
+                    model.presentOrder(periods)
+                }
+                if ledger.canEdit(), model.desk != nil {
+                    AddButton {
+                        focused = false
+                        model.presentEntry(.cash)
+                    }
+                }
             }
         }
         .padding(.top, 14)
@@ -158,6 +166,7 @@ struct OpsScreen: View {
 
     private func open(_ row: OpRow, in ledger: Ledger) {
         focused = false
+        model.desk?.dismissNotice()
         model.presentOp(row.id, in: ledger, periods: periods, tab: $tab)
     }
 

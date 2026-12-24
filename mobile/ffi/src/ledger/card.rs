@@ -2,6 +2,7 @@
 
 use phone_core::{Op, OpKind};
 
+use super::edit::{op_edit, OpEdit};
 use super::{subs, Ledger, View};
 use crate::money::{sum, symbol, Cents, Sum, Tone, NBSP};
 use crate::when::{plural, Date};
@@ -18,6 +19,8 @@ pub struct OpCard {
     pub rows: Vec<CardRow>,
     /// «Усі 5 операцій «Назва»».
     pub same: String,
+    /// Дії з операцією; `None` — звідси її не змінити.
+    pub edit: Option<OpEdit>,
 }
 
 #[derive(uniffi::Record)]
@@ -223,6 +226,7 @@ impl Ledger {
             cat: op.cat.clone(),
             slot: v.slot(&op.cat),
             rows: rows(self, &v, id, op),
+            edit: op_edit(self, id, op),
             // Дві однакові лапки поспіль не пишуть: «Супермаркет «Лан».
             same: format!(
                 "Усі {count} {word} «{}»",

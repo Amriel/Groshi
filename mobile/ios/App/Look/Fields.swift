@@ -47,10 +47,14 @@ struct FieldLine: View {
     enum Kind {
         /// Назва, адреса: підпис над значенням.
         case text
+        /// Примітка на кілька рядків: «новий рядок» на клавіатурі тут справді новий рядок.
+        case lines
         case number
         /// Сума чи ставка: під «оком» видно лише поле з курсором, бо правити
         /// наосліп не можна.
         case money
+
+        var words: Bool { self == .text || self == .lines }
     }
 
     let label: String
@@ -70,7 +74,7 @@ struct FieldLine: View {
     @Environment(\.dynamicTypeSize) private var size
 
     private var covered: Bool { hidden && kind == .money && !focused }
-    private var stacked: Bool { kind == .text || size.isAccessibilitySize }
+    private var stacked: Bool { kind.words || size.isAccessibilitySize }
 
     var body: some View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
@@ -101,7 +105,7 @@ struct FieldLine: View {
         .onChange(of: focused) {
             focus?(focused)
             if focused { reveal(label) }
-            guard focused, kind != .text else { return }
+            guard focused, !kind.words else { return }
             // Число здебільшого набирають наново; без виділення «3» після нуля давало б «03».
             // Не через `selection:` поля: місце курсора лишалося б від старого тексту, коли
             // текст міняє міст. На крок пізніше: дотик сам ставить курсор.
@@ -117,6 +121,10 @@ struct FieldLine: View {
     /// Поле з переносом ставить «новий рядок» замість «Готово» на клавіатурі. Розриви,
     /// що вже є в адресі з Mac, лишаються.
     private func typed(_ text: String) {
+        if kind == .lines {
+            if text != field.text { set(text) }
+            return
+        }
         let breaks = { (text: String) in text.count { $0.isNewline } }
         let had = breaks(field.text)
         if breaks(text) > had, text.count == field.text.count + 1 { return focused = false }
@@ -129,19 +137,20 @@ struct FieldLine: View {
             Group {
                 if field.locked {
                     Text(verbatim: field.text.isEmpty ? "—" : field.text)
-                        .lineLimit(kind == .text ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: kind == .text)
+                        .lineLimit(kind.words ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: kind.words)
                 } else {
                     // Довга назва чи адреса переноситься: в один рядок її кінця не видно.
                     TextField("", text: Binding(get: { field.text }, set: typed),
-                              prompt: Text(verbatim: kind == .text ? "Не вказано" : "0")
+                              prompt: Text(verbatim: kind.words ? "Не вказано" : "0")
                                   .foregroundStyle(Theme.textMute),
-                              axis: kind == .text ? .vertical : .horizontal)
+                              axis: kind.words ? .vertical : .horizontal)
+                        .modifier(Roomy(on: kind == .lines))
                         .focused($focused)
-                        .keyboardType(kind == .text ? .default : signed ? .numbersAndPunctuation : .decimalPad)
+                        .keyboardType(kind.words ? .default : signed ? .numbersAndPunctuation : .decimalPad)
                         .autocorrectionDisabled()
-                        .textInputAutocapitalization(kind == .text ? .sentences : .never)
-                        .submitLabel(.done)
+                        .textInputAutocapitalization(kind.words ? .sentences : .never)
+                        .submitLabel(kind == .lines ? .return : .done)
                 }
             }
             .monospacedDigit()
@@ -158,5 +167,14 @@ struct FieldLine: View {
         .font(.subheadline.weight(.medium))
         .multilineTextAlignment(stacked ? .leading : .trailing)
         .frame(maxWidth: .infinity, alignment: stacked ? .leading : .trailing)
+    }
+}
+
+/// Місце під примітку одразу на кілька рядків: інакше шторка росла б із кожним новим.
+private struct Roomy: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on { content.lineLimit(4...12) } else { content }
     }
 }

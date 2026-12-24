@@ -46,7 +46,7 @@ export function phoneTx(now = Date.now(), years = 0) {
     id: 'ph_' + id, date, time, merchant, amount, dir, cat, sub: cat, mcc: '', conf: 'mono',
     balance: 50000, account: 'Чорна картка', acctype: 'black', ...extra,
   });
-  return [...syntheticTx(years ? years * 365 : undefined),
+  const all = [...syntheticTx(years ? years * 365 : undefined),
     ...longTx(years, now, op),
     // Дворічна давність: знімок несе всю історію, а не останні місяці.
     op('old', local(now - 730 * DAY), '12:00', 'Ноутбук давній', 18000, 'expense', 'Техніка'),
@@ -85,6 +85,9 @@ export function phoneTx(now = Date.now(), years = 0) {
     op('prev', prevDay(1), '10:00', 'Оренда торік', 5000, 'expense', 'Житло'),
     op('prevlate', prevDay(28), '10:00', 'Кінець минулого місяця', 700, 'expense', 'Транспорт'),
   ];
+  // Банк віддає повну мить. З самим «09:02» new Date() не читається, і «Гроші» не знаходили
+  // жодної покупки для повернення, хоч на справжніх даних знаходять.
+  return all.map(t => ({...t, time: /^\d\d:/.test(t.time) ? `${t.date}T${t.time}:00` : t.time}));
 }
 
 export function phoneRaw(now = Date.now()) {

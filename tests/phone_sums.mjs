@@ -341,7 +341,7 @@ try {
     add('man:3', 'Домен сайту', 498, 'year', 90);
     /* Зупинена — та, чиї списання апка бачила й перестала бачити. Без жодної
        операції (готівка) підписка активна, доки її не вимкнуть. */
-    const paid = [260, 230, 200].map(n => ({id: 'ph_mag' + n, date: day(-n), time: '09:00', merchant: 'Журнал', amount: 120, dir: 'expense',
+    const paid = [260, 230, 200].map(n => ({id: 'ph_mag' + n, date: day(-n), time: day(-n) + 'T09:00:00', merchant: 'Журнал', amount: 120, dir: 'expense',
       cat: 'Підписки', sub: 'Підписки', mcc: '', conf: 'mono', balance: 50000, account: 'Чорна картка', acctype: 'black'}));
     TX.push(...paid); invalidate(); dpInvalidate();
     add('man:4', 'Журнал', 120, 'month', 200, paid.map(t => t.id));
@@ -572,7 +572,7 @@ try {
       for (let i = TX.length - 1; i >= 0; i--) if (String(TX[i].id).startsWith('fop_')) TX.splice(i, 1);
       for (const y of [Y - 1, Y]) for (let m = 1; m <= 12; m++) for (const [account, d] of [['ФОП гривня', '05'], ['Другий ФОП', '19']]) {
         const at = `${y}-${String(m).padStart(2, '0')}-${d}`;
-        if (at <= today && (m + +d) % 5) TX.push({id: 'fop_' + y + m + d, date: at, time: '10:00', merchant: 'Замовник', amount: 1234.56 * m + +d,
+        if (at <= today && (m + +d) % 5) TX.push({id: 'fop_' + y + m + d, date: at, time: at + 'T10:00:00', merchant: 'Замовник', amount: 1234.56 * m + +d,
           dir: 'income', cat: 'Дохід', sub: '', account});
       }
       const D = (n, who, amount, back, x = {}) => ({id: 'dm:' + n, who, amount, date: '', note: '', back, ...x});

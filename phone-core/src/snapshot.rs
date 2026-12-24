@@ -510,6 +510,10 @@ pub struct Op {
     /// Гривень за одиницю валюти рахунку.
     #[serde(default)]
     pub rate: Option<f64>,
+    /// Чи позначено поверненням. `kind` цього не каже: повернення в категорії руху між
+    /// своїми лишається рухом, і телефон показував би, ніби позначки немає.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refund: bool,
     /// Покупка, яку повернула ця операція.
     #[serde(default)]
     pub refund_of: Option<String>,

@@ -4,6 +4,7 @@ pub(crate) mod advisor;
 pub(crate) mod bills;
 pub(crate) mod card;
 pub(crate) mod debts;
+pub(crate) mod edit;
 pub(crate) mod fop;
 pub(crate) mod home;
 pub(crate) mod invest;

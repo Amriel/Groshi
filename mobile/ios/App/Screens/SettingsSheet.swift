@@ -2,6 +2,8 @@ import SwiftUI
 
 extension AppModel {
     func presentSettings() {
+        // Відповідь про іншу зміну тут була б про чуже.
+        desk?.dismissNotice()
         present("settings") { [unowned self] in SettingsSheet(model: self) }
     }
 
@@ -29,7 +31,7 @@ struct SettingsSheet: View {
                 caption("Mac і джерела")
                 sources
             }
-            Text(verbatim: "Звідси можна міняти кошториси й рахунки, вимикати й відновлювати підписки, і лише з дозволу на Mac. Банківських ключів на телефоні немає.")
+            Text(verbatim: "Звідси можна міняти кошториси, рахунки, підписки, операції й борги, і лише з дозволу на Mac. Переказати гроші апка не може, банківських ключів на телефоні немає.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textMute)
                 .fixedSize(horizontal: false, vertical: true)
@@ -134,6 +136,10 @@ struct SettingsSheet: View {
                 Rule()
                 ValueLine(title: "Автооновлення на Mac", value: status.auto,
                           dot: status.auto == "вимкнене" ? Theme.warn : nil)
+                if let bank = model.ledger?.bank(), let desk = model.desk {
+                    Rule()
+                    askBank(bank, desk)
+                }
                 #if DEBUG
                 if let ms = model.fetchMs {
                     Rule()
@@ -149,6 +155,33 @@ struct SettingsSheet: View {
                     .padding(.top, 8)
             }
         }
+    }
+}
+
+private extension SettingsSheet {
+    /// Свіжі операції просить Mac: ключ банку є лише там.
+    func askBank(_ bank: BankView, _ desk: Desk) -> some View {
+        let flying = desk.action == .bank
+        // Відповідь стоїть у тому самому рядку: місце під неї є завжди.
+        let answer = desk.last == .bank ? desk.notice : nil
+        return Button { model.askBank() } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: "Оновити банк зараз").font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.accentInk)
+                Text(verbatim: flying ? "Прошу Mac…" : answer?.text.text ?? bank.text)
+                    .font(.footnote)
+                    .foregroundStyle(answer.map { $0.good ? Theme.success : Theme.warn } ?? Theme.textMute)
+                    .lineLimit(2, reservesSpace: true)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .disabled(desk.action != nil || bank.busy)
+        .accessibilityElement(children: .combine)
     }
 }
 

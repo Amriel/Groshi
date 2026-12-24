@@ -25,9 +25,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use groshi_phone::{
-    pair, AnswerEvents, Answered, Drafts, EstimateField, InvoiceField, Ledger, Live as Shown,
-    Outgoing, PairEvents, Phone, ProjectFilter, ProjectRow, ProjectState, RowField, Run, Sent,
-    SentKind, TextBlock,
+    pair, AnswerEvents, Answered, DraftError, Drafts, EstimateField, FormFieldId, FormInput,
+    FormKind, InvoiceField, Ledger, Live as Shown, OpCard, OpFilter, OpSort, OpTagKind, OpsQuery,
+    Outgoing, PairEvents, Period, Phone, ProjectFilter, ProjectRow, ProjectState, RowField, Run,
+    Sent, SentKind, TextBlock,
 };
 
 const TEST_PORT: u16 = 47614;
@@ -555,8 +556,259 @@ impl Live {
         self.done("вимкнення скасовано", self.drafts.prepare_undo(l))?;
         let on = self.ledger()?.regulars(now()).active;
         check("знову активна", on.iter().any(|r| r.key == one.key))?;
+        self.pack()?;
         println!("усе збіглося");
         Ok(())
+    }
+
+    /// Заповнити форму й відправити. Назв і сум у вивід не пускаємо.
+    fn form(&self, kind: FormKind, fields: &[(FormFieldId, &str)]) -> Res<Sent> {
+        let l = self.ledger()?;
+        for (id, text) in fields {
+            self.drafts
+                .set_form(l.clone(), kind.clone(), *id, (*text).into(), now())
+                .ok_or("форми немає")?;
+        }
+        let out = self.drafts.prepare_form(l, kind, now());
+        self.step(out)
+    }
+
+    fn step(&self, out: Result<Outgoing, DraftError>) -> Res<Sent> {
+        let out = out.map_err(|e| e.to_string())?;
+        let sent = self.send(&out)?;
+        check("Mac прийняв", sent.kind == SentKind::Done)?;
+        Ok(sent)
+    }
+
+    fn undo(&self) -> Res<()> {
+        let l = self.ledger()?;
+        self.step(self.drafts.prepare_undo(l)).map(|_| ())
+    }
+
+    /// Що стоїть у полі форми з нинішнього знімка.
+    fn field(&self, kind: FormKind, id: FormFieldId) -> Res<String> {
+        let l = self.ledger()?;
+        let view = self.drafts.form(l, kind, now()).ok_or("форми немає")?;
+        let found = view.fields.into_iter().find(|f| f.id == id);
+        let found = found.ok_or("поля немає")?;
+        Ok(match found.input {
+            FormInput::Day { iso, .. } => iso.unwrap_or_default(),
+            _ => found.field.text,
+        })
+    }
+
+    fn places(&self, l: &Ledger) -> Vec<u32> {
+        let q = OpsQuery {
+            filter: OpFilter::All,
+            query: String::new(),
+            period: Period::All,
+            cat: None,
+            sub: None,
+            merchant: None,
+            regular: None,
+            counted: false,
+            sort: OpSort::Date,
+            ascending: false,
+        };
+        let days = l.ops(now(), q).days;
+        days.iter().flat_map(|d| &d.rows).map(|r| r.id).collect()
+    }
+
+    /// Картка операції за номером у свіжому знімку.
+    fn card(&self, id: &str) -> Res<OpCard> {
+        let l = self.ledger()?;
+        let at = l.find_op(id.into()).ok_or("операції немає")?;
+        l.op_card(at, now()).ok_or_else(|| "картки немає".into())
+    }
+
+    /// Перша операція, яка підходить.
+    fn op(&self, fits: impl Fn(&OpCard) -> bool) -> Res<Option<String>> {
+        let l = self.ledger()?;
+        Ok(self.places(&l).into_iter().find_map(|at| {
+            let card = l.op_card(at, now())?;
+            fits(&card).then(|| card.edit.map(|e| e.id)).flatten()
+        }))
+    }
+
+    /// Нові види змін: кожну звірено з новим знімком і скасовано.
+    fn pack(&self) -> Res<()> {
+        use FormFieldId as F;
+        println!("— знайдені підписки");
+        let finds = self.ledger()?.regulars(now()).finds;
+        if let Some(find) = finds.first() {
+            let there = |mine: bool| -> Res<bool> {
+                let r = self.ledger()?.regulars(now());
+                let rows = if mine {
+                    r.active.iter().chain(&r.stopped).collect::<Vec<_>>()
+                } else {
+                    r.off.iter().collect()
+                };
+                Ok(rows.iter().any(|x| x.key == find.key)
+                    && !r.finds.iter().any(|x| x.key == find.key))
+            };
+            for mine in [true, false] {
+                let l = self.ledger()?;
+                self.step(self.drafts.prepare_find(l, find.key.clone(), mine))?;
+                check("відповідь у знімку", there(mine)?)?;
+                self.undo()?;
+                let back = self.ledger()?.regulars(now()).finds;
+                check("знову знайдена", back.iter().any(|x| x.key == find.key))?;
+            }
+        } else {
+            println!("  знахідок немає: пропущено");
+        }
+
+        println!("— нова підписка й правка");
+        let today = self.field(FormKind::NewDebt, F::Day)?;
+        let count = || -> Res<usize> {
+            let r = self.ledger()?.regulars(now());
+            Ok(r.active.len() + r.stopped.len())
+        };
+        let had = count()?;
+        self.form(
+            FormKind::NewSubscription,
+            &[
+                (F::Name, "Перевірка live"),
+                (F::Amount, "5"),
+                (F::Day, &today),
+            ],
+        )?;
+        check("підписок на одну більше", count()? == had + 1)?;
+        self.undo()?;
+        check("знову стільки ж", count()? == had)?;
+        let own = self.ledger()?.regulars(now()).active;
+        let one = own.first().ok_or("немає активних")?.key.clone();
+        let kind = FormKind::Subscription { key: one };
+        let was = self.field(kind.clone(), F::Note)?;
+        self.form(kind.clone(), &[(F::Note, "перевірка live")])?;
+        check(
+            "примітка підписки дійшла",
+            self.field(kind.clone(), F::Note)? == "перевірка live",
+        )?;
+        self.undo()?;
+        check("і повернулась", self.field(kind, F::Note)? == was)?;
+
+        println!("— категорія");
+        let spend = self
+            // Замаскована назва в умову правила не годиться: це форма каже сама.
+            .op(|c| !c.title.contains('•') && c.edit.as_ref().is_some_and(|e| !e.tags.is_empty()))?
+            .ok_or("немає витрати")?;
+        let was = self.card(&spend)?.cat;
+        for like in [false, true] {
+            let kind = FormKind::OpCategory { op: spend.clone() };
+            let mut fields = vec![(F::Category, "Перевірка live")];
+            let title = self.card(&spend)?.title;
+            if like {
+                fields.push((F::Scope, "like"));
+                fields.push((F::Like, &title));
+            }
+            self.form(kind, &fields)?;
+            check(
+                "категорія змінена",
+                self.card(&spend)?.cat == "Перевірка live",
+            )?;
+            self.undo()?;
+            check("категорія повернулась", self.card(&spend)?.cat == was)?;
+        }
+
+        println!("— примітка");
+        let kind = FormKind::OpNote { op: spend.clone() };
+        let was = self.field(kind.clone(), F::Note)?;
+        self.form(kind.clone(), &[(F::Note, "перевірка\nlive")])?;
+        check(
+            "примітка дійшла",
+            self.field(kind.clone(), F::Note)? == "перевірка\nlive",
+        )?;
+        self.undo()?;
+        check("примітка повернулась", self.field(kind, F::Note)? == was)?;
+
+        println!("— мітка й боржник");
+        let marked = |id: &str| -> Res<bool> {
+            let tags = self.card(id)?.edit.ok_or("дій немає")?.tags;
+            Ok(tags.iter().any(|t| t.kind == OpTagKind::Debt && t.on))
+        };
+        let was = marked(&spend)?;
+        let l = self.ledger()?;
+        let tag = (!was).then_some(OpTagKind::Debt);
+        self.step(self.drafts.prepare_tag(l, spend.clone(), tag))?;
+        check("мітка змінена", marked(&spend)? != was)?;
+        self.undo()?;
+        check("мітка повернулась", marked(&spend)? == was)?;
+        let who = |id: &str| -> Res<Option<String>> {
+            Ok(self.card(id)?.edit.and_then(|e| e.debt).map(|d| d.who))
+        };
+        let was = who(&spend)?;
+        self.form(
+            FormKind::OpDebt { op: spend.clone() },
+            &[(F::Who, "Перевірка")],
+        )?;
+        check(
+            "боржник записаний",
+            who(&spend)?.as_deref() == Some("Перевірка"),
+        )?;
+        self.undo()?;
+        check("боржник повернувся", who(&spend)? == was)?;
+
+        println!("— повернення");
+        let income = |c: &OpCard| c.edit.as_ref().is_some_and(|e| e.refund == Some(false));
+        if let Some(back) = self.op(income)? {
+            let l = self.ledger()?;
+            let of = l.refund_picks(back.clone(), now()).into_iter().next();
+            let of = of.map(|p| p.op);
+            self.step(self.drafts.prepare_refund(l, back.clone(), true, of))?;
+            let refund =
+                |id: &str| -> Res<Option<bool>> { Ok(self.card(id)?.edit.and_then(|e| e.refund)) };
+            check("стало поверненням", refund(&back)? == Some(true))?;
+            self.undo()?;
+            check("знову надходження", refund(&back)? == Some(false))?;
+        } else {
+            println!("  надходжень немає: пропущено");
+        }
+
+        println!("— борги");
+        let keys = || -> Res<Vec<String>> {
+            let debts = self.ledger()?.debts(now());
+            let items = debts.people.iter().flat_map(|p| &p.items);
+            Ok(items.filter_map(|r| r.key.clone()).collect())
+        };
+        if let Some(key) = keys()?.first().cloned() {
+            let l = self.ledger()?;
+            self.step(self.drafts.prepare_debt_back(l, key.clone(), true))?;
+            check("борг повернуто", !keys()?.contains(&key))?;
+            self.undo()?;
+            check("знову винні", keys()?.contains(&key))?;
+        } else {
+            println!("  боргів немає: пропущено");
+        }
+        let had = keys()?.len();
+        self.form(
+            FormKind::NewDebt,
+            &[(F::Who, "Перевірка"), (F::Amount, "1")],
+        )?;
+        check("боргів на один більше", keys()?.len() == had + 1)?;
+        self.undo()?;
+        check("знову стільки ж боргів", keys()?.len() == had)?;
+
+        println!("— готівка");
+        let count = || -> Res<usize> { Ok(self.places(&*self.ledger()?).len()) };
+        let had = count()?;
+        self.form(
+            FormKind::Cash,
+            &[(F::Name, "Перевірка live"), (F::Amount, "1")],
+        )?;
+        check("операцій на одну більше", count()? == had + 1)?;
+        self.undo()?;
+        check("знову стільки ж операцій", count()? == had)?;
+
+        println!("— банк");
+        let l = self.ledger()?;
+        let out = self.drafts.prepare_bank(l).map_err(|e| e.to_string())?;
+        let sent = self.send(&out)?;
+        // Тестовий Mac без банку відповідає «не підключено» — теж очікувано.
+        check(
+            "оновлення банку прийняте чи банку немає",
+            matches!(sent.kind, SentKind::Done | SentKind::Refused),
+        )
     }
 
     /// Команда, підготовлена з дозволом, іде вже без нього (чи після замка Mac).

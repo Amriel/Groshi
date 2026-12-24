@@ -1,16 +1,19 @@
 import SwiftUI
 
 extension AppModel {
-    /// Картка рахується тут, один раз: `id` — місце у знімку, а в новому знімку
-    /// там уже інша операція. Шторка тримає копію, з якої її взяла, тож і
-    /// посилання всередині ведуть за тими самими даними.
+    /// `id` — місце у знімку, а в новому знімку там уже інша операція. Шторка тримає копію, з
+    /// якої її взяла, і свіжішу бере лише за справжнім `id` операції.
     func presentOp(_ id: UInt32, in ledger: Ledger, periods: Periods, tab: Binding<Tab>) {
         guard let card = ledger.opCard(id: id, now: now) else { return }
         present("op\(id)") {
-            OpSheet(card: card) { to in
+            OpSheet(first: card, source: ledger) { to, ledger in
+                self.desk?.dismissNotice()
                 self.presentOp(to, in: ledger, periods: periods, tab: tab)
-            } same: {
-                periods.show(period: .all, merchant: card.title)
+            } again: { op in
+                guard let ledger = self.ledger, let at = ledger.findOp(id: op) else { return self.closeSheet() }
+                self.presentOp(at, in: ledger, periods: periods, tab: tab)
+            } same: { title in
+                periods.show(period: .all, merchant: title)
                 tab.wrappedValue = .ops
                 self.closeSheet()
             }
@@ -20,12 +23,35 @@ extension AppModel {
 
 /// Подробиці операції: ті самі рядки, що в картці на Mac.
 struct OpSheet: View {
-    let card: OpCard
-    let follow: (UInt32) -> Void
-    let same: () -> Void
+    /// Якою картку відкрили; змінене з неї видно за `live`.
+    let first: OpCard
+    let source: Ledger
+    let follow: (UInt32, Ledger) -> Void
+    let again: @MainActor (String) -> Void
+    let same: (String) -> Void
     @Environment(AppModel.self) private var model
+    /// Шторка виростає під пальцем, що щойно відкрив її в списку: друге торкання поспіль
+    /// поставило б мітку, про яку ніхто не думав.
+    @State private var seen = false
+
+    /// Після зміни приходить новий знімок, і картка показує вже його.
+    private var live: (card: OpCard, ledger: Ledger) {
+        guard let id = first.edit?.id, let now = model.ledger, now !== source, let at = now.findOp(id: id),
+              let card = now.opCard(id: at, now: model.now)
+        else { return (first, source) }
+        return (card, now)
+    }
 
     var body: some View {
+        let (card, ledger) = live
+        content(card, ledger)
+            .task {
+                try? await Task.sleep(for: .milliseconds(600))
+                seen = true
+            }
+    }
+
+    private func content(_ card: OpCard, _ ledger: Ledger) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: card.title)
                 .font(.title2.weight(.bold))
@@ -40,7 +66,12 @@ struct OpSheet: View {
                 if let alt = card.alt { AltSum(sum: alt) }
             }
             .padding(.vertical, 6)
-            if !card.cat.isEmpty {
+            if let edit = card.edit, model.desk != nil {
+                // Одразу під сумою: під вісьмома рядками подробиць дій ніхто б не знайшов.
+                OpEdits(model: model, ledger: ledger, edit: edit, cat: card.cat, slot: card.slot) { again(edit.id) }
+                    .allowsHitTesting(seen)
+                    .padding(.top, 8)
+            } else if !card.cat.isEmpty {
                 HStack(spacing: 6) {
                     CatDot(slot: card.slot)
                     Text(verbatim: card.cat).font(.footnote.weight(.semibold)).foregroundStyle(Theme.text)
@@ -51,11 +82,12 @@ struct OpSheet: View {
                 .accessibilityElement(children: .combine)
             }
             Card(fill: Theme.surface2) {
-                Divided(card.rows, row: line)
+                Divided(card.rows) { line($0, ledger) }
             }
-            .padding(.vertical, 14)
+            .padding(.top, card.edit != nil && model.desk != nil ? 8 : 14)
+            .padding(.bottom, 14)
             VStack(spacing: 10) {
-                Button(action: same) { Text(verbatim: card.same) }
+                Button { same(card.title) } label: { Text(verbatim: card.same) }
                     .buttonStyle(Quiet())
                 Button { model.closeSheet() } label: { Text(verbatim: "Готово") }
                     .buttonStyle(Quiet())
@@ -65,9 +97,9 @@ struct OpSheet: View {
         }
     }
 
-    @ViewBuilder private func line(_ row: CardRow) -> some View {
+    @ViewBuilder private func line(_ row: CardRow, _ ledger: Ledger) -> some View {
         if let to = row.link {
-            Button { follow(to) } label: {
+            Button { follow(to, ledger) } label: {
                 HStack(spacing: 8) {
                     CardLine(row: row)
                     Arrow(open: false)

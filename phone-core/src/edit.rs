@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::change::{date, filled, forbidden, hex, need, opaque, text, Ccy, Refusal, NAME, NOTE};
 use crate::snapshot::{is_ccy, is_id, Every};
 
-/// Примітка операції. Довшу, набрану на Mac, маска обрізає, і телефон її не править.
+/// Примітка операції. Довшу, набрану на Mac, маска обрізає: телефон її не показує в полі
+/// й не звіряє, а нова замінює її цілком.
 pub const MAX_MEMO: usize = 300;
 /// Як на Mac: довше імʼя він обрізав би.
 pub const MAX_WHO: usize = 40;
@@ -208,6 +209,14 @@ impl SubscriptionDraft {
     }
 }
 
+/// Чи годиться частина назви в умову правила. Mac шукає її в повній назві, а телефон бачить
+/// номери заступленими «•»: «підійшло» на кожну спробу видавало б сховане цифра за цифрою.
+/// Тому цифр мало й лише поруч зі словом.
+pub fn like_fits(part: &str) -> bool {
+    let digits = part.chars().filter(char::is_ascii_digit).count();
+    digits == 0 || (digits <= 4 && part.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+}
+
 impl OpCategory {
     pub(crate) fn check(&self) -> Result<(), Refusal> {
         op("op", &self.op)?;
@@ -215,7 +224,7 @@ impl OpCategory {
         some(self.sub.as_ref(), |s| filled("sub", s, NAME))?;
         some(self.like.as_ref(), |s| {
             // Одна-дві літери зачепили б пів журналу.
-            need(s.chars().count() >= 3, "like")?;
+            need(s.chars().count() >= 3 && like_fits(s), "like")?;
             filled("like", s, NAME)
         })
     }

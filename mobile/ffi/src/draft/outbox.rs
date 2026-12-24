@@ -3,14 +3,14 @@
 //! Правило одне: номер команди живе, доки її долю не відомо. Інакше повтор
 //! після обриву виставив би другий рахунок.
 
-use phone_core::{Change, Order, Outcome, Receipt, Refusal};
+use phone_core::{Change, Order, Outcome, Receipt, Refusal, Tag};
 use zeroize::Zeroizing;
 
 use super::model::field_name;
-use super::State;
+use super::{State, UndoPlace};
 use crate::invoice::date_text;
 use crate::money::{phrase, sum, Cents, Phrase, Sum, Tone};
-use crate::when::Date;
+use crate::when::{plural, Date};
 
 /// Чого стосується команда: на кожне місце — одна непідтверджена.
 #[derive(Clone, PartialEq)]
@@ -24,6 +24,16 @@ pub(crate) enum Slot {
     /// Відбиток підписки. Місце одне на обидва боки: доки не ясно, чи дійшло «вимкнути»,
     /// нове «відновити» могло б випередити його.
     Regular(String),
+    /// Номер операції: категорія, примітка, мітка й повернення чекають окремо.
+    Category(String),
+    Note(String),
+    Tag(String),
+    Refund(String),
+    /// Відбиток боргу.
+    Debt(String),
+    NewDebt,
+    Cash,
+    NewSubscription,
 }
 
 impl Slot {
@@ -35,6 +45,14 @@ impl Slot {
             Slot::Paid(_) => 3,
             Slot::Undo => 4,
             Slot::Regular(_) => 5,
+            Slot::Category(_) => 6,
+            Slot::Note(_) => 7,
+            Slot::Tag(_) => 8,
+            Slot::Refund(_) => 9,
+            Slot::Debt(_) => 10,
+            Slot::NewDebt => 11,
+            Slot::Cash => 12,
+            Slot::NewSubscription => 13,
         }
     }
 
@@ -44,8 +62,13 @@ impl Slot {
             | Slot::Status(t)
             | Slot::Invoice(t)
             | Slot::Paid(t)
-            | Slot::Regular(t) => t,
-            Slot::Undo => "",
+            | Slot::Regular(t)
+            | Slot::Category(t)
+            | Slot::Note(t)
+            | Slot::Tag(t)
+            | Slot::Refund(t)
+            | Slot::Debt(t) => t,
+            Slot::Undo | Slot::NewDebt | Slot::Cash | Slot::NewSubscription => "",
         }
     }
 
@@ -57,6 +80,14 @@ impl Slot {
             3 => Slot::Paid(target),
             4 => Slot::Undo,
             5 => Slot::Regular(target),
+            6 => Slot::Category(target),
+            7 => Slot::Note(target),
+            8 => Slot::Tag(target),
+            9 => Slot::Refund(target),
+            10 => Slot::Debt(target),
+            11 => Slot::NewDebt,
+            12 => Slot::Cash,
+            13 => Slot::NewSubscription,
             _ => return None,
         })
     }
@@ -65,6 +96,19 @@ impl Slot {
     pub fn handle(&self) -> String {
         format!("{}:{}", self.code(), self.target())
     }
+}
+
+fn named(what: &str, name: &str) -> String {
+    match name {
+        "" => what.to_string(),
+        name => format!("{what} «{name}»"),
+    }
+}
+
+/// Скільки операцій змінилось.
+fn operations(n: u32) -> String {
+    let word = plural(u64::from(n), "операція", "операції", "операцій");
+    format!("{n} {word}")
 }
 
 const RESTORED: &str = "Відновлення підписки";
@@ -84,22 +128,67 @@ pub(crate) struct Pending {
     pub uids: Vec<u32>,
 }
 
+/// Де на екранах живе те, що міняє команда.
+pub(crate) fn place(change: &Change) -> UndoPlace {
+    match change {
+        Change::SubscriptionRestore(_)
+        | Change::SubscriptionOff(_)
+        | Change::SubscriptionFind(_)
+        | Change::SubscriptionSave(_) => UndoPlace::Subscriptions,
+        Change::OpCategory(_)
+        | Change::OpNote(_)
+        | Change::OpTag(_)
+        | Change::OpRefund(_)
+        | Change::CashAdd(_)
+        | Change::BankSync {} => UndoPlace::Operations,
+        Change::DebtAdd(_) | Change::DebtBack(_) => UndoPlace::Debts,
+        Change::ProjectSave(_)
+        | Change::ProjectStatus(_)
+        | Change::InvoiceCreate(_)
+        | Change::InvoicePaid(_)
+        | Change::InvoiceDoc { .. }
+        | Change::Undo { .. } => UndoPlace::Estimates,
+    }
+}
+
+/// Назва зміни словами; назву того, чого вона стосується, додає той, хто показує.
+fn about(change: &Change) -> String {
+    match change {
+        Change::ProjectSave(_) => "Кошторис".into(),
+        Change::ProjectStatus(_) => "Стан проєкту".into(),
+        Change::InvoiceCreate(i) => format!("Рахунок № {}", i.no),
+        Change::InvoicePaid(p) => format!("Оплата рахунку № {}", p.no),
+        Change::InvoiceDoc { no } => format!("Файл рахунку № {no}"),
+        Change::SubscriptionRestore(_) => RESTORED.into(),
+        Change::SubscriptionOff(_) => SWITCHED_OFF.into(),
+        Change::SubscriptionFind(f) if f.mine => "Підтвердження підписки".into(),
+        Change::SubscriptionFind(_) => "Відхилення підписки".into(),
+        Change::SubscriptionSave(d) => match (&d.key, &d.name) {
+            (None, Some(name)) => format!("Нова підписка «{name}»"),
+            _ => "Зміна підписки".into(),
+        },
+        Change::OpCategory(_) => "Категорія".into(),
+        Change::OpNote(_) => "Примітка".into(),
+        Change::OpTag(_) => "Мітка".into(),
+        Change::OpRefund(_) => "Повернення".into(),
+        Change::DebtAdd(d) => format!("Борг «{}»", d.who),
+        Change::DebtBack(d) if d.back => "Борг повернуто".into(),
+        Change::DebtBack(_) => "Борг знову неповернутий".into(),
+        Change::CashAdd(c) => format!("Операція «{}»", c.name),
+        Change::BankSync {} => "Оновлення банку".into(),
+        Change::Undo { .. } => "Скасування зміни".into(),
+    }
+}
+
 impl Pending {
-    /// `name` — назва проєкту чи підписки: дві однакові картки «Збереження» не розрізнити.
+    /// `name` — назва проєкту, підписки чи операції: дві однакові картки не розрізнити.
     pub fn title(&self, name: &str) -> String {
-        let of = |what: &str| match name {
-            "" => what.to_string(),
-            name => format!("{what} «{name}»"),
-        };
         match &self.change {
-            Change::ProjectSave(_) => of("Кошторис"),
-            Change::ProjectStatus(_) => of("Стан проєкту"),
-            Change::InvoiceCreate(i) => format!("Рахунок № {}", i.no),
-            Change::InvoicePaid(p) => format!("Оплата рахунку № {}", p.no),
-            Change::InvoiceDoc { no } => format!("Файл рахунку № {no}"),
-            Change::SubscriptionRestore(_) => of(RESTORED),
-            Change::SubscriptionOff(_) => of(SWITCHED_OFF),
-            Change::Undo { .. } => "Скасування зміни".into(),
+            // Рахунок пізнають за номером, а не за проєктом.
+            Change::InvoiceCreate(_) | Change::InvoicePaid(_) | Change::InvoiceDoc { .. } => {
+                about(&self.change)
+            }
+            change => named(&about(change), name),
         }
     }
 
@@ -123,40 +212,57 @@ impl Pending {
 #[derive(Clone)]
 pub(crate) struct Last {
     pub id: [u8; 16],
-    /// Проєкт чи підписка, чию назву додати до назви зміни; порожньо — вона вже повна.
+    /// Проєкт, підписка, операція чи борг, чию назву додати до назви зміни;
+    /// порожньо — вона вже повна.
     pub project: String,
     /// «Кошторис», «Рахунок № …», «Вимкнення підписки».
     pub what: String,
     pub invoice: bool,
+    pub place: UndoPlace,
 }
 
 impl Last {
     fn of(id: [u8; 16], change: &Change, receipt: &Receipt) -> Last {
-        let (project, what) = match change {
-            Change::ProjectSave(p) => (
-                receipt.project.clone().or_else(|| p.id.clone()),
-                "Кошторис".to_string(),
-            ),
-            Change::ProjectStatus(s) => (Some(s.id.clone()), "Стан проєкту".into()),
-            Change::InvoiceCreate(i) => (None, format!("Рахунок № {}", i.no)),
-            Change::InvoicePaid(p) => (None, format!("Оплата рахунку № {}", p.no)),
-            Change::SubscriptionRestore(r) => (Some(r.key.clone()), RESTORED.into()),
-            Change::SubscriptionOff(o) => (Some(o.key.clone()), SWITCHED_OFF.into()),
-            Change::InvoiceDoc { .. } | Change::Undo { .. } => (None, String::new()),
+        let project = match change {
+            Change::ProjectSave(p) => receipt.project.clone().or_else(|| p.id.clone()),
+            Change::ProjectStatus(s) => Some(s.id.clone()),
+            Change::SubscriptionRestore(r) => Some(r.key.clone()),
+            Change::SubscriptionOff(o) => Some(o.key.clone()),
+            Change::SubscriptionFind(f) => Some(f.key.clone()),
+            Change::SubscriptionSave(d) => d.key.clone(),
+            Change::OpCategory(c) => Some(c.op.clone()),
+            Change::OpNote(n) => Some(n.op.clone()),
+            Change::OpTag(t) => Some(t.op.clone()),
+            Change::OpRefund(r) => Some(r.op.clone()),
+            Change::DebtBack(d) => Some(d.key.clone()),
+            Change::InvoiceCreate(_)
+            | Change::InvoicePaid(_)
+            | Change::InvoiceDoc { .. }
+            | Change::DebtAdd(_)
+            | Change::CashAdd(_)
+            | Change::BankSync {}
+            | Change::Undo { .. } => None,
         };
         Last {
             id,
             project: project.unwrap_or_default(),
-            what,
+            what: about(change),
             invoice: matches!(change, Change::InvoiceCreate(_)),
+            place: place(change),
+        }
+    }
+
+    /// Файли до версії 4 місця не писали: там були лише кошториси й підписки.
+    pub fn place_of_old(what: &str, invoice: bool) -> UndoPlace {
+        if !invoice && (what == RESTORED || what == SWITCHED_OFF) {
+            UndoPlace::Subscriptions
+        } else {
+            UndoPlace::Estimates
         }
     }
 
     pub fn title(&self, name: Option<&str>) -> String {
-        match name {
-            Some(name) if !name.is_empty() => format!("{} «{name}»", self.what),
-            _ => self.what.clone(),
-        }
+        named(&self.what, name.unwrap_or_default())
     }
 
     pub fn is(&self, of: &str) -> bool {
@@ -340,6 +446,42 @@ pub(crate) fn undo_change(id: &[u8; 16]) -> Change {
     Change::Undo { of: hex(id) }
 }
 
+fn done_text(change: &Change, file: bool) -> &'static str {
+    match change {
+        Change::ProjectSave(_) => "Збережено на Mac",
+        Change::ProjectStatus(_) => "Стан змінено",
+        Change::InvoiceCreate(_) => "Рахунок виставлено",
+        Change::InvoicePaid(p) if p.to.is_none() => "Оплату знято",
+        Change::InvoicePaid(_) => "Оплату позначено",
+        Change::InvoiceDoc { .. } if file => "Файл отримано",
+        Change::InvoiceDoc { .. } => "Файл цього рахунку — лише на Mac",
+        Change::SubscriptionRestore(_) => "Підписку відновлено",
+        Change::SubscriptionOff(_) => "Підписку вимкнено",
+        Change::SubscriptionFind(f) if f.mine => "Додано до підписок",
+        Change::SubscriptionFind(_) => "Відхилено. Вона у «Вимкнених»",
+        Change::SubscriptionSave(d) if d.key.is_none() => "Підписку додано",
+        Change::SubscriptionSave(_) => "Підписку змінено",
+        Change::OpCategory(_) => "Категорію змінено",
+        Change::OpNote(n) if n.note.is_empty() => "Примітку стерто",
+        Change::OpNote(_) => "Примітку збережено",
+        Change::OpTag(t) => match t.tag {
+            None => "Мітку знято",
+            Some(Tag::Debt) => "Позначено як борг",
+            Some(_) => "Мітку поставлено",
+        },
+        Change::OpRefund(r) if r.refund => "Позначено як повернення",
+        Change::OpRefund(_) => "Це більше не повернення",
+        Change::DebtAdd(_) => "Борг додано",
+        Change::DebtBack(d) if d.back => "Позначено: повернули",
+        Change::DebtBack(_) => "Борг знову неповернутий",
+        Change::CashAdd(_) => "Операцію додано",
+        Change::BankSync {} => {
+            "Mac почав оновлювати банк. Нові операції зʼявляться за кілька хвилин"
+        }
+        Change::Undo { .. } => "Зміну скасовано",
+    }
+}
+
 struct Told {
     kind: SentKind,
     message: Phrase,
@@ -462,24 +604,21 @@ impl State {
                 html,
             }
         });
-        let message = match change {
-            Change::ProjectSave(_) => "Збережено на Mac",
-            Change::ProjectStatus(_) => "Стан змінено",
-            Change::InvoiceCreate(_) => "Рахунок виставлено",
-            Change::InvoicePaid(p) if p.to.is_none() => "Оплату знято",
-            Change::InvoicePaid(_) => "Оплату позначено",
-            Change::InvoiceDoc { .. } if file.is_some() => "Файл отримано",
-            Change::InvoiceDoc { .. } => "Файл цього рахунку — лише на Mac",
-            Change::SubscriptionRestore(_) => "Підписку відновлено",
-            Change::SubscriptionOff(_) => "Підписку вимкнено",
-            Change::Undo { .. } => "Зміну скасовано",
+        let message: String = match change {
+            Change::OpCategory(c) => match receipt.count.filter(|_| c.like.is_some()) {
+                Some(n) => format!("Категорію змінено: {}", operations(n)),
+                None => "Категорію змінено".into(),
+            },
+            _ => done_text(change, file.is_some()).into(),
         };
         match change {
             // Прохання файла нічого не міняє: скасовувати нема чого.
-            Change::InvoiceDoc { .. } => {}
+            Change::InvoiceDoc { .. } | Change::BankSync {} => {}
             Change::Undo { of } => self.forget_last(of),
             _ => self.last = Some(Last::of(id, change, &receipt)),
         }
+        // Набране у формі відправлене й записане; правлене вже після того — лишається.
+        self.entries.retain(|e| e.sent != Some(id));
         if let Change::InvoiceCreate(i) = change {
             self.forms.retain(|f| f.project != i.project);
         }
@@ -537,10 +676,12 @@ impl State {
             }
             Reply::Unknown | Reply::Mac(Outcome::NoAnswer) => {
                 self.settle(&id, true);
-                told(
-                    SentKind::Unknown,
-                    plain("Mac не відповів, і невідомо, чи зміна дійшла. Повторіть: удруге вона не застосується"),
-                )
+                // Оновлення банку нічого не міняє, тож повторювати «те саме» нема чого.
+                let text = match request.order.change {
+                    Change::BankSync {} => "Mac не відповів. Спробуйте ще раз",
+                    _ => "Mac не відповів, і невідомо, чи зміна дійшла. Повторіть: удруге вона не застосується",
+                };
+                told(SentKind::Unknown, plain(text))
             }
             Reply::Mac(Outcome::Done { receipt, doc }) => self.done(request, receipt, doc),
             Reply::Mac(Outcome::Off) => {
@@ -608,7 +749,10 @@ impl State {
                 }
                 let mut out = told(
                     SentKind::Changed,
-                    plain("На Mac це вже змінили. Оновіть дані й перевірте"),
+                    plain(match request.order.change {
+                        Change::BankSync {} => "Mac щойно питав банк. Спробуйте за дві хвилини",
+                        _ => "На Mac це вже змінили. Оновіть дані й перевірте",
+                    }),
                 );
                 out.refresh = true;
                 out
@@ -634,6 +778,7 @@ impl State {
                     SentKind::Refused,
                     plain(match request.order.change {
                         Change::InvoiceDoc { .. } => "Файл цього рахунку — лише на Mac",
+                        Change::BankSync {} => "Банк на Mac не підключено",
                         _ => "На Mac цього вже немає",
                     }),
                 );

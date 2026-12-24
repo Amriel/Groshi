@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use phone_core::invest::Kind;
 use phone_core::{
-    Account, Advisor, Cat, Chat, Choice, Debt, Every, FopQuarter, Invoice, Limit, Model, MonthSum,
-    Op, OpKind, Orig, Pay, PayKind, Position, Regular, Said, Snapshot, Suggest,
+    Account, Advisor, Cat, Chat, Choice, Debt, EditCat, Every, FopQuarter, Invoice, Limit, Model,
+    MonthSum, Op, OpKind, Orig, Pay, PayKind, Position, Regular, Said, Snapshot, Suggest,
 };
 
 use super::Ledger;
@@ -99,7 +99,12 @@ fn solo(s: &mut Snapshot) {
     }
     (s.fop, s.debts_back) = (None, Vec::new());
     for d in &mut s.debts {
-        (d.title, d.person) = (None, None);
+        (d.title, d.person, d.key, d.op) = (None, None, None, None);
+    }
+    // Правок операцій, боргів і підписок старий Mac не знає.
+    s.edit = None;
+    for op in &mut s.ops {
+        op.tag_key = None;
     }
     let today = Date::at(s.made_at, s.utc_min);
     let last = today.month().next();
@@ -459,10 +464,23 @@ fn edge(s: &mut Snapshot) {
         in_op: None,
         rate: None,
         refund_of: None,
+        refund: false,
         refunded_by: None,
         pair: None,
         manual: false,
+        memo_masked: false,
+        tag_key: None,
     };
+    if let Some(edit) = &mut s.edit {
+        edit.cats.insert(
+            0,
+            EditCat {
+                name: long_name.into(),
+                subs: vec![long_name.into()],
+            },
+        );
+        edit.who.insert(0, long_name.into());
+    }
     let mut ops = vec![
         op("23:50", OpKind::Spend, long_name, "Подарунки", -0.4, false),
         op(
@@ -534,6 +552,7 @@ fn edge(s: &mut Snapshot) {
     // Курсу злотого немає: лишається власна сума.
     s.subs.push(Regular {
         key: "3a0c6f823a0c6f82".into(),
+        mark: Some("9c1d2e3f9c1d2e3f".into()),
         name: long_name.into(),
         cat: long_name.into(),
         period: Every::TwoWeeks,
@@ -550,6 +569,7 @@ fn edge(s: &mut Snapshot) {
         why: Some("додано вручну".into()),
         conf: None,
         ops: vec![0],
+        masked: Vec::new(),
     });
     if let (Some(off), Some(long)) = (&mut s.subs_off, s.subs.last()) {
         off.push(Regular {
@@ -620,9 +640,13 @@ fn edge(s: &mut Snapshot) {
         amount: 3_000_000.0,
         title: Some(long_name.into()),
         person: Some(0),
+        key: Some("7a1b2c3d7a1b2c3d".into()),
+        op: None,
+        masked: Vec::new(),
     };
     s.debts_back.push(Debt {
         person: None,
+        key: Some("8b2c3d4e8b2c3d4e".into()),
         ..debt.clone()
     });
     s.debts.insert(0, debt);

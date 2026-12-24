@@ -54,6 +54,25 @@ struct OrderButton: View {
     }
 }
 
+/// Готівка: банк про неї не знає, тож її записують самі.
+struct AddButton: View {
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .frame(width: 44, height: 44)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.border, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "Додати готівку"))
+    }
+}
+
 struct OrderSheet: View {
     let periods: Periods
     @Environment(AppModel.self) private var model

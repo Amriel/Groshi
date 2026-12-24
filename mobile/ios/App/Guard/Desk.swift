@@ -8,6 +8,17 @@ final class Desk {
     enum Action: Equatable {
         case save(String), status, invoice, paid(String), file(String), restore(String), switchOff(String), undo,
              retry(String)
+        /// Знайдена підписка; операції й борги — за їхнім `id`.
+        case find(String, mine: Bool), tag(String), refund(String), returned(String), entry(FormKind), bank
+
+        /// Операція, якої стосується зміна: «Скасувати» стоїть лише в її картці.
+        var op: String? {
+            switch self {
+            case .tag(let id), .refund(let id): id
+            case .entry(.opCategory(let id)), .entry(.opNote(let id)), .entry(.opDebt(let id)): id
+            default: nil
+            }
+        }
     }
 
     struct Notice: Equatable {
@@ -40,6 +51,9 @@ final class Desk {
     /// Mac уже записав, а новий знімок ще їде: показуємо те, що було на екрані. Інакше
     /// на секунду зʼявилася б стара ціна.
     private var held: (key: String, view: EstimateView)?
+    /// Форма, що саме летить на Mac. Міст після «Готово» набране вже забув, а новий знімок ще
+    /// їде: без копії шторка на очах спорожніла б.
+    private var flying: FormView?
 
     @ObservationIgnored private let drafts: Drafts
     @ObservationIgnored private let host: Host
@@ -79,6 +93,13 @@ final class Desk {
     /// стару версію, і Mac її відхилив би.
     func settling(_ key: String) -> Bool {
         held?.key == key
+    }
+
+    /// Форма зміни: поля, помилки й готовність рахує міст. `nil` — міняти вже нічого.
+    func entry(_ ledger: Ledger, _ kind: FormKind, now: Int64) -> FormView? {
+        _ = version
+        if action == .entry(kind), let flying { return flying }
+        return drafts.form(ledger: ledger, kind: kind, now: now)
     }
 
     // MARK: - Правки
@@ -190,6 +211,20 @@ final class Desk {
     func save(_ ledger: Ledger, _ key: String, now: Int64) async -> Sent? {
         let shown = estimate(ledger, key, now: now)
         return await send(.save(key), shown: shown) { try $0.prepareSave(ledger: ledger, key: key) }
+    }
+
+    /// Чи лишилося у формі набране, якого Mac ще не бачив.
+    func waits(_ ledger: Ledger, _ kind: FormKind, now: Int64) -> Bool {
+        entry(ledger, kind, now: now)?.typed == true
+    }
+
+    /// Те саме для форми з полями.
+    @discardableResult
+    func submit(_ ledger: Ledger, _ kind: FormKind, now: Int64) async -> Sent? {
+        guard action == nil else { return nil }
+        flying = entry(ledger, kind, now: now)
+        defer { flying = nil }
+        return await send(.entry(kind)) { try $0.prepareForm(ledger: ledger, kind: kind, now: now) }
     }
 
     /// Команда спершу лягає у файл і лише тоді йде в мережу: після збою телефон інакше не

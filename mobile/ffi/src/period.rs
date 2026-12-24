@@ -591,13 +591,19 @@ impl Ledger {
     /// можна будь-який день, який прийме `Order::check`. Сьогодні — за
     /// календарем Mac.
     pub fn any_month(&self, ym: String, now: i64) -> CalMonth {
-        self.month_from(ym, now, None)
+        self.month_from(ym, now, None, None)
     }
 
     /// Те саме для дати, яка ще попереду: минулі дні вибрати не можна.
     pub fn coming_month(&self, ym: String, now: i64) -> CalMonth {
         let today = Date::at(self.not_before(now), self.snap.utc_min);
-        self.month_from(ym, now, Some(today))
+        self.month_from(ym, now, Some(today), None)
+    }
+
+    /// Для дати, яка вже настала: завтра вибрати не можна.
+    pub fn past_month(&self, ym: String, now: i64) -> CalMonth {
+        let today = Date::at(self.not_before(now), self.snap.utc_min);
+        self.month_from(ym, now, None, Some(today))
     }
 
     /// Новіші роки перші: шторка відкривається біля них.
@@ -627,8 +633,8 @@ impl Ledger {
 }
 
 impl Ledger {
-    /// `from` — перший день, який можна вибрати; без нього — будь-який.
-    fn month_from(&self, ym: String, now: i64, from: Option<Date>) -> CalMonth {
+    /// `from` і `to` — перший і останній день, який можна вибрати; без них — будь-який.
+    fn month_from(&self, ym: String, now: i64, from: Option<Date>, to: Option<Date>) -> CalMonth {
         // Далі чотирьох знаків року дата команди не буває.
         const FIRST: Month = Month { y: 0, m: 1 };
         const LAST: Month = Month { y: 9999, m: 12 };
@@ -653,7 +659,7 @@ impl Ledger {
                 CalDay {
                     iso: crate::draft::iso(date),
                     n: u32::try_from(d).unwrap_or(0),
-                    on: from.is_none_or(|from| date >= from),
+                    on: from.is_none_or(|from| date >= from) && to.is_none_or(|to| date <= to),
                     today: date == today,
                     level: 0.0,
                     spoken: format!("{}, {}", date.full(), date.weekday()),
@@ -665,7 +671,7 @@ impl Ledger {
             lead: u32::try_from((first_day(month).days() + 3).rem_euclid(7)).unwrap_or(0),
             days,
             prev: (month > from.map_or(FIRST, |d| d.month())).then(|| month.prev().key()),
-            next: (month < LAST).then(|| month.next().key()),
+            next: (month < to.map_or(LAST, |d| d.month())).then(|| month.next().key()),
             ym,
         }
     }

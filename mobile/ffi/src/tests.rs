@@ -18,6 +18,7 @@ mod currency;
 mod details;
 mod drafts;
 mod edges;
+mod forms;
 mod invest;
 mod invoices;
 mod period;

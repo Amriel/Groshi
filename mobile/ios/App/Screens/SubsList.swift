@@ -17,15 +17,18 @@ struct SubsList: View {
             } else {
                 if subs.active.isEmpty && subs.stopped.isEmpty {
                     NothingCard(text: "Підтверджених підписок немає")
+                    if subs.canAdd, model.desk != nil { add }
                 } else {
                     SummaryCard(label: "На місяць", total: subs.month, alt: subs.monthAlt) {
                         SumText(subs.year, suffix: "на рік")
                         Text(verbatim: subs.count)
                     }
+                    if subs.canAdd, model.desk != nil { add }
                     block("Активні", subs.active)
                     block("Зупинені", subs.stopped)
                 }
-                block("Схоже на підписки", subs.finds, note: "Підтвердити чи відхилити їх можна на Mac")
+                block("Схоже на підписки", subs.finds, note: subs.canAdd && model.desk != nil
+                    ? "Відкрийте, щоб підтвердити чи відхилити" : "Підтвердити чи відхилити їх можна на Mac")
                 if !subs.off.isEmpty {
                     Card {
                         Fold(title: "Вимкнені", count: subs.offCount, open: periods.offOpen) {
@@ -40,7 +43,7 @@ struct SubsList: View {
                     .padding(.top, 26)
                 }
                 if let desk = model.desk {
-                    UndoRow(model: model, ledger: ledger, desk: desk, asked: undone, subscriptions: true) { undone = true }
+                    UndoRow(model: model, ledger: ledger, desk: desk, asked: undone, place: .subscriptions) { undone = true }
                 }
             }
         }
@@ -51,6 +54,12 @@ struct SubsList: View {
             if rows.indices.contains(at) { open(rows[at]) }
         }
         .onAppear { if rehearsal.open == "off" { periods.offOpen = true } }
+    }
+
+    private var add: some View {
+        Button { model.presentEntry(.newSubscription) } label: { Text(verbatim: "Нова підписка") }
+            .buttonStyle(Quiet())
+            .padding(.top, 12)
     }
 
     @ViewBuilder private func block(_ title: String, _ rows: [RegularRow], note: String? = nil) -> some View {
@@ -154,7 +163,7 @@ private struct RegularSheet: View {
             Divided(card.rows) { CardLine(row: $0) }
         }
         .padding(.vertical, 14)
-        if card.find {
+        if card.find, !card.canAnswer || model.desk == nil {
             Text(verbatim: "Ще не підтверджена. Підтвердити чи відхилити можна на Mac.")
                 .font(.footnote)
                 .foregroundStyle(Theme.textMute)
@@ -176,8 +185,22 @@ private struct RegularSheet: View {
         return VStack(spacing: 10) {
             // Над кнопкою: під нижньою на малому екрані відповідь Mac лежала б за краєм шторки.
             // Знайденій і картці без дозволу він нічого не відповідає, тож місця в них немає.
-            if let desk, card.canOff || card.restore.map({ $0.why == nil }) ?? (desk.notice != nil) {
+            if let desk, card.canAnswer || card.canEdit || card.canOff || card.restore.map({ $0.why == nil }) ?? (desk.notice != nil) {
                 NoticeLine(text: desk.notice?.text, good: done != nil, rest: hint(card))
+            }
+            if card.canAnswer, desk != nil {
+                Button { answer(true) } label: {
+                    Text(verbatim: desk?.action == .find(key, mine: true) ? "Додаю…" : "Це підписка")
+                }
+                .buttonStyle(Main())
+                .disabled(still)
+                .allowsHitTesting(seen)
+                Button { answer(false) } label: {
+                    Text(verbatim: desk?.action == .find(key, mine: false) ? "Відхиляю…" : "Це не підписка")
+                }
+                .buttonStyle(Quiet())
+                .disabled(still)
+                .allowsHitTesting(seen)
             }
             if let back = card.restore {
                 if let why = back.why {
@@ -192,6 +215,12 @@ private struct RegularSheet: View {
                     .disabled(still)
                     .allowsHitTesting(seen)
                 }
+            }
+            if card.canEdit, desk != nil {
+                Button(action: change) { Text(verbatim: "Змінити") }
+                    .buttonStyle(Quiet())
+                    .disabled(still)
+                    .allowsHitTesting(seen)
             }
             if card.canOff, desk != nil {
                 Button { switchOff(card) } label: {
@@ -210,12 +239,21 @@ private struct RegularSheet: View {
     }
 
     private func hint(_ card: RegularCard) -> Phrase {
+        if card.canAnswer {
+            let text = "Відхилена перейде у «Вимкнені», звідти її можна повернути"
+            return Phrase(text: text, hidden: text)
+        }
         let text = switch card.restore {
         case .some(let back) where back.asks: "Спершу треба вказати дату наступного списання"
         case .some: "Повернеться до активних підписок"
-        case nil: "Перейде у «Вимкнені», звідти її можна повернути"
+        case nil: "Вимкнена перейде у «Вимкнені», звідти її можна повернути"
         }
         return Phrase(text: text, hidden: text)
+    }
+
+    private func answer(_ mine: Bool) {
+        guard let desk = model.desk, let ledger = model.ledger else { return }
+        Task { await desk.send(.find(key, mine: mine)) { try $0.prepareFind(ledger: ledger, key: key, mine: mine) } }
     }
 
     private func note(_ text: String) -> some View {
@@ -244,6 +282,13 @@ private struct RegularSheet: View {
         model.presentDay("Коли наступне списання?", ledger: ledger, iso: next, coming: true, back: back) { day in
             back()
             restore(day)
+        }
+    }
+
+    private func change() {
+        model.presentEntry(.subscription(key: key)) { [weak model, periods, $tab] in
+            guard let model, let ledger = model.ledger else { return }
+            model.presentRegular(key, in: ledger, periods: periods, tab: $tab)
         }
     }
 

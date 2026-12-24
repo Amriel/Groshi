@@ -391,7 +391,7 @@ PHONE_HTML = """  <div class="setbox" id="phoneBox" hidden>
     <div class="setgrp" id="phoneChangeRow" hidden>
       <label class="setrow">
         <div class="setrt"><b class="setrn" id="rnPhoneChange">Дозволити зміни з телефона</b>
-          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки, вимикати й повертати підписки. Переказувати гроші, бачити ключі чи міняти ваші реквізити — ні</div></div>
+          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки, керувати підписками, категоріями, примітками й мітками операцій, боргами та готівкою й оновлювати банк. Нічого не видаляє, грошей не переказує, ключів не бачить і ваших реквізитів не міняє</div></div>
         <input type="checkbox" id="phoneChangeSw" class="sw" role="switch" aria-labelledby="rnPhoneChange">
       </label>
       <label class="setrow">
@@ -1734,12 +1734,24 @@ const phcBytes = v => new TextEncoder().encode(typeof v === 'string' ? v : JSON.
 const phcCopy = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 
 /* ── копії даних і перенесення в памʼять ── */
+/* Ручні операції — ті самі обʼєкти, що в TX, а на них кеш catOf/subOf/hay (`_c`, `_s`,
+   `_h`): у копію й на диск він не їде. */
+const phcBare = t => Object.fromEntries(Object.entries(t).filter(([k]) => k[0] !== '_'));
 const phcWorld = () => phcCopy({ projects: PROJ, invcLog: INVCLOG, clientsDB: CLIENTS, invSeq: INVSEQ,
   subsOn: SUBS_ON, subsOff: [...SUBS_OFF], subsMan: SUBS_MAN,
+  txCats: TXCAT, rules: RULES, txNotes: TXNOTE, txTags: TXTAG, txDebts: TXDEBT, debtsMan: DEBTM,
+  refunds: RFN, manualTx: MANUAL.map(phcBare),
   bizCur: store.get('bizCur', null), projFold: [...PJ_FOLD], phoneDone: store.get('phoneDone', []) });
 const phcSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const phcObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
-const phcKey = x => phcObj(x) ? x.id ?? x.no ?? x.key ?? (x.t === undefined ? undefined : x.t + '|' + x.txt) : undefined;
+/* Правило не має номера, тож його впізнає умова: без ключа правка, зроблена на Mac
+   під час запису, мовчки викинула б правило з телефона. */
+const phcKey = x => {
+  if(!phcObj(x)) return undefined;
+  const k = x.id ?? x.no ?? x.key ?? (x.t === undefined ? undefined : x.t + '|' + x.txt);
+  if(k !== undefined || x.cat === undefined || !(x.match || x.acc || x.amt || x.dir)) return k;
+  return 'rule:' + JSON.stringify([x.match, x.acc, x.amt, x.dir]);
+};
 
 /* Тристороннє злиття: те, що команда змінила (was → now), переноситься в cur на
    місці (обробники тримають ті самі обʼєкти); те, що людина тим часом змінила
@@ -1778,6 +1790,10 @@ function phcMerge(cur, was, now){
 /* written — це вже на диску (зміна з телефона); інакше (кнопка «Скасувати» на
    Mac) пишемо звичайним шляхом. */
 function phcCommit(was, now, written){
+  const moved = k => !phcSame(was[k], now[k]);
+  const ops = ['txCats', 'rules', 'refunds', 'manualTx'].some(moved);
+  /* Кеш на ручних операціях заважав би злиттю: видалену вважало б зміненою на Mac. */
+  if(moved('manualTx')) invalidate();
   const put = (k, v, w) => { if(written && phcSame(v, w)) store.committed(k, v); else store.set(k, v); };
   for(const k of Object.keys(was)){
     if(phcSame(was[k], now[k])) continue;
@@ -1790,7 +1806,8 @@ function phcCommit(was, now, written){
       put(k, [...live], now[k]);
     } else {
       const live = { projects: PROJ, invcLog: INVCLOG, clientsDB: CLIENTS, invSeq: INVSEQ,
-        subsOn: SUBS_ON, subsMan: SUBS_MAN }[k];
+        subsOn: SUBS_ON, subsMan: SUBS_MAN, txCats: TXCAT, rules: RULES, txNotes: TXNOTE, txTags: TXTAG,
+        txDebts: TXDEBT, debtsMan: DEBTM, refunds: RFN, manualTx: MANUAL }[k];
       const got = phcMerge(live, was[k], now[k]);
       if(got !== live){                  // список без ключів: заміна цілком, теж на місці
         if(Array.isArray(live)) live.splice(0, live.length, ...got);
@@ -1799,7 +1816,45 @@ function phcCommit(was, now, written){
       put(k, live, now[k]);
     }
   }
+  if(moved('manualTx')) phcSyncTx(was.manualTx, now.manualTx);
+  if(ops){ invalidate(); invalidateSubs(); dpInvalidate(); }
   _txSub = null;                       // «операція → підписка» рахується з тих самих правок
+  phcSeen(was, now);
+}
+/* TX і MANUAL тримають ті самі обʼєкти: додане зʼявляється в обох, прибране — зникає з обох. */
+function phcSyncTx(was, now){
+  const ids = a => new Set(a.map(x => x.id)), before = ids(was), after = ids(now);
+  for(const id of before){
+    if(after.has(id) || MANUAL.some(m => m.id === id)) continue;
+    const i = TX.findIndex(t => t.id === id);
+    if(i >= 0) TX.splice(i, 1);
+    if(S.openRow === id) S.openRow = null;
+  }
+  for(const m of MANUAL) if(!before.has(m.id) && after.has(m.id) && !TX.includes(m)) TX.push(m);
+}
+/* Що перемалювати: назбирується, поки Mac чекає з перемальовуванням. */
+const phcClean = () => ({ ops: false, debts: false, ids: new Set() });
+let PHC_PAINT = phcClean();
+/* Банк відповідає раз на хвилину. Прохання за проханням із телефона тримали б його зайнятим,
+   і кнопки оновлення на Mac не дочекались би своєї черги. */
+const PHC_BANK_REST = 2 * 60000;
+let PHC_BANKED = -Infinity;
+function phcSeen(was, now){
+  const ids = new Set();
+  for(const k of ['txNotes', 'txTags', 'txDebts'])
+    for(const id of new Set([...Object.keys(was[k]), ...Object.keys(now[k])]))
+      if(!phcSame(was[k][id], now[k][id])){ ids.add(id); PHC_PAINT.ids.add(id); }
+  /* Поле примітки, якого людина не чіпала, отримує новий текст одразу: інакше вихід
+     із нього записав би старий назад. */
+  for(const ta of document.querySelectorAll('[data-note]')){
+    const id = ta.dataset.note;
+    if(ids.has(id) && ta.value === (was.txNotes[id] || '')) ta.value = txNote(id);
+  }
+  const moved = k => !phcSame(was[k], now[k]);
+  if(['txCats', 'rules', 'refunds', 'manualTx'].some(moved)) PHC_PAINT.ops = true;
+  /* Значок ✎ у рядку зʼявляється й зникає разом із приміткою — як і після поля на Mac. */
+  if([...ids].some(id => !was.txNotes[id] !== !now.txNotes[id])) PHC_PAINT.ops = true;
+  if(moved('debtsMan')) PHC_PAINT.debts = true;
 }
 
 /* Те, що вже набране в полі кошторису, але Mac ще не прийняв (подія change не
@@ -1855,6 +1910,26 @@ function phcFreeNo(w){
   do no = `INV-${y}-${String(++k).padStart(3, '0')}`; while(w.invcLog.some(x => x.no === no));
   return no;
 }
+
+/* Операція за номером зі знімка. Двічі той самий — яку міняти, невідомо. */
+function phcOp(id){
+  const hits = TX.filter(t => t.id === id);
+  if(!hits.length) phcNo('missing');
+  if(hits.length > 1) phcNo('changed');
+  return hits[0];
+}
+const phcCat = (c, s) => s && s !== c ? `${c} / ${s}` : c;
+const phcPut = (map, id, v) => { if(v == null) delete map[id]; else map[id] = phcCopy(v); };
+function phcTagText(w, id){
+  const k = w.txTags[id], d = w.txDebts[id];
+  if(!TAGN[k]) return 'без мітки';
+  return k === 'debt' ? ['борг', d && d.who, d && d.back && 'повернуто'].filter(Boolean).join(' · ') : TAGN[k];
+}
+/* Примітку саме цієї операції зараз набирають: команда затерла б недописане. */
+const phcNoteTyped = id => { const a = document.activeElement;
+  return !!a && a === PHC_TYPED && a.dataset.note === id && a.value.trim() !== txNote(id); };
+/* Як у Rust: керівні знаки й напрямок письма заборонені, розрив рядка — можна. */
+const PHC_BAD = /(?!\n)[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 
 /* ── команди ── Кожна міняє лише копію w і повертає квитанцію, запис для списку
    «Зміни з телефона» (`u` — чим скасувати) та, за потреби, документ. */
@@ -2027,6 +2102,176 @@ const PHC_OPS = {
     return { receipt: {}, entry: { name: s.merchant, was: s.live ? 'on' : 'stopped', now: 'off', u } };
   },
 
+  /* «Схоже на підписку»: «так» — своя без правок, «ні» — вимкнена, як кнопки на Mac. */
+  subscription_find(w, a){
+    const s = phoneSubBy(a.key) || phcNo('missing');
+    if(s.confirmed || s.off) phcNo('changed');
+    const u = { key: s.key, was: phcSub(w, s.key) };
+    if(a.mine) w.subsOn[s.key] = {}; else w.subsOff.push(s.key);
+    u.now = phcSub(w, s.key);
+    return { receipt: {}, entry: { name: s.merchant, was: 'find', now: a.mine ? 'on' : 'off', u } };
+  },
+
+  subscription_save(w, a){
+    const per = a.period == null ? null
+      : SUB_PERIODS.some(p => p.k === a.period) ? a.period : phcNo('invalid', 'period');
+    let price = null;
+    if(a.price != null){
+      if(!['UAH','USD','EUR','PLN','GBP'].includes(a.price.ccy)) phcNo('invalid', 'ccy');
+      const sum = phcNum(a.price.amount, 'price', 1e9);
+      if(!(sum > 0)) phcNo('invalid', 'price');
+      price = subMoney(a.price.ccy, sum);
+    }
+    const next = a.next == null ? null : phcDate(a.next, 'next');
+    if(next && next < todayISO()) phcNo('invalid', 'next');
+    const name = a.name == null ? null : phcText(a.name, 'name', 120);
+    const cat = a.cat == null ? null : phcText(a.cat, 'cat', 120);
+    const note = a.note == null ? null : phcCheck('note', () => inboxStr(a.note, 'note', 300, false));
+    const said = price && `${fmt2_(a.price.amount)} ${a.price.ccy}`;
+    if(a.key == null){
+      for(const [field, v] of [['name', name], ['price', price], ['period', per], ['next', next], ['cat', cat]])
+        if(v == null) phcNo('invalid', field);
+      let k = Date.now();
+      while(w.subsMan.some(m => m.key === 'man:' + k)) k++;
+      const row = { key: 'man:' + k, merchant: name, amount: price.amount, period: per, ccy: price.ccy,
+        famt: price.famt, last: subLastFromNext(per, next), cat, txIds: [], note: note || '' };
+      w.subsMan.push(row);
+      return { receipt: {}, entry: { name, was: null, now: `${said} · ${perOf(per).n}`,
+        u: { key: row.key, made: phcCopy(row) } } };
+    }
+    const s = phoneSubBy(a.key) || phcNo('missing');
+    if(s.off || !s.confirmed || phoneSubTerms(s) !== a.mark) phcNo('changed');
+    const patch = {}, was = [], now = [];
+    const note2 = (from, to) => { was.push(from); now.push(to); };
+    if(name != null){ patch.merchant = name; note2(s.merchant, name); }
+    if(price){
+      Object.assign(patch, price);
+      note2(`${fmt2_(s.ccy && s.ccy !== 'UAH' && s.famt > 0 ? s.famt : s.amount)} ${s.ccy || 'UAH'}`, said);
+    }
+    if(per){ patch.period = per; note2(perOf(s.period).n, perOf(per).n); }
+    if(next) note2(s.next || '—', next);
+    if(cat != null){ patch.cat = cat; note2(s.cat || '—', cat); }
+    if(note != null){ patch.note = note; note2('попередня примітка', 'нова примітка'); }
+    /* Дату останнього списання міняють лише дата чи період: від суми чи назви вона не залежить. */
+    if(next) patch.last = subLastFromNext(per || s.period, next);
+    else if(per) patch.last = subLastFromNext(per, s.next || todayISO());
+    const u = { key: s.key, was: phcSub(w, s.key) };
+    subPut(w, s.key, patch);
+    u.now = phcSub(w, s.key);
+    return { receipt: {}, entry: { name: name || s.merchant, was: was.join(' · '), now: now.join(' · '), u } };
+  },
+
+  op_category(w, a){
+    const t = phcOp(a.op);
+    const cat = phcText(a.cat, 'cat', 120), sub = a.sub == null ? cat : phcText(a.sub, 'sub', 120);
+    const was = phcCat(catOf(t), subOf(t));
+    if(a.like == null){
+      const u = { op: t.id, was: w.txCats[t.id] ?? null, now: [cat, sub] };
+      w.txCats[t.id] = [cat, sub];
+      return { receipt: { count: 1 }, entry: { name: t.merchant, was, now: phcCat(cat, sub), u } };
+    }
+    const cond = { match: phcText(a.like, 'like', 120) };
+    if(cond.match.length < 3 || !ruleTest(cond, t)) phcNo('invalid', 'like');
+    /* Витіснені правила з місцями й стерті позначки — щоб скасувати саме це. */
+    const gone = w.rules.map((r, i) => [i, r]).filter(([, r]) => ruleSame(r, cond));
+    const old = { ...w.txCats };
+    const { rule, hits } = ruleAdd(w, cond, cat, sub);
+    const wiped = Object.fromEntries(hits.filter(x => Object.hasOwn(old, x.id)).map(x => [x.id, old[x.id]]));
+    return { receipt: { count: hits.length }, entry: { name: t.merchant, was,
+      now: `${phcCat(cat, sub)} · ${nOps(hits.length)}`, u: { op: t.id, rule, gone, wiped } } };
+  },
+
+  op_note(w, a){
+    const t = phcOp(a.op);
+    if(typeof a.note !== 'string' || a.note.length > 300 || PHC_BAD.test(a.note)) phcNo('invalid', 'note');
+    const cur = w.txNotes[t.id] || '';
+    if((a.was != null && cur !== a.was) || phcNoteTyped(t.id)) phcNo('changed');
+    notePut(w.txNotes, t.id, a.note);
+    const u = { op: t.id, was: cur, now: w.txNotes[t.id] || '' };
+    return { receipt: {}, entry: { name: t.merchant, was: cur ? 'попередня' : 'без примітки',
+      now: u.now ? 'нова' : 'без примітки', u } };
+  },
+
+  op_tag(w, a){
+    const t = phcOp(a.op);
+    if(t.dir !== 'expense' || (a.tag != null && !tagChips(t).some(([k]) => k === a.tag))) phcNo('invalid', 'tag');
+    if(a.who != null && a.tag !== 'debt') phcNo('invalid', 'who');
+    const who = a.who == null ? null : phcCheck('who', () => inboxStr(a.who, 'who', 40, false));
+    const pair = () => phcCopy([w.txTags[t.id] ?? null, w.txDebts[t.id] ?? null]);
+    const u = { op: t.id, was: pair() }, was = phcTagText(w, t.id);
+    tagPut(w.txTags, w.txDebts, t.id, a.tag ?? '');
+    if(who != null && who !== (w.txDebts[t.id]?.who || '')) debtPut(w.txDebts, t.id, { who });
+    u.now = pair();
+    return { receipt: {}, entry: { name: t.merchant, was, now: phcTagText(w, t.id), u } };
+  },
+
+  op_refund(w, a){
+    const t = phcOp(a.op);
+    if(t.dir !== 'income') phcNo('invalid', 'op');
+    let src = null;
+    if(a.of != null){
+      if(!a.refund) phcNo('invalid', 'of');
+      src = phcOp(a.of);
+      if(!refundFits(src, t)) phcNo('invalid', 'of');
+    }
+    const pair = () => phcCopy([w.refunds[t.id] ?? null, w.txCats[t.id] ?? null]);
+    const u = { op: t.id, was: pair() }, word = v => v ? 'повернення' : 'не повернення';
+    const was = word(rfn(t));
+    if(a.refund) refundPut(w, t, src ? src.id : null); else w.refunds[t.id] = 0;
+    u.now = pair();
+    return { receipt: {}, entry: { name: t.merchant, was, now: word(a.refund), u } };
+  },
+
+  debt_add(w, a){
+    const who = phcText(a.who, 'who', 40);
+    const amount = Math.round(phcNum(a.amount, 'amount', 1e9) * 100) / 100;
+    if(!(amount > 0)) phcNo('invalid', 'amount');
+    const date = phcDate(a.date, 'date');
+    const note = a.note == null ? '' : phcText(a.note, 'note', 300);
+    let k = Date.now();
+    while(w.debtsMan.some(x => x.id === 'dm:' + k)) k++;
+    const row = { id: 'dm:' + k, who, amount, date, note, back: false };
+    w.debtsMan.push(row);
+    return { receipt: {}, entry: { name: who, was: null, now: `${fmt2_(amount)} ₴`,
+      u: { id: row.id, made: phcCopy(row) } } };
+  },
+
+  debt_back(w, a){
+    const hits = debtItems().filter(x => hash16(x.id) === a.key);
+    if(!hits.length) phcNo('missing');
+    if(hits.length > 1) phcNo('changed');
+    const x = hits[0];
+    if(x.back === a.back) phcNo('changed');
+    const u = { id: x.id, was: phcDebtRec(w, x.id) };
+    debtBackPut(w.debtsMan, w.txDebts, x.id, a.back);
+    u.now = phcDebtRec(w, x.id);
+    const word = v => v ? 'повернуто' : 'винні';
+    return { receipt: {}, entry: { name: x.who || 'Без імені', was: word(x.back), now: word(a.back), u } };
+  },
+
+  cash_add(w, a){
+    const name = phcText(a.name, 'name', 120), cat = phcText(a.cat, 'cat', 120);
+    const sub = a.sub == null ? null : phcText(a.sub, 'sub', 120);
+    const date = phcDate(a.date, 'date');
+    if(date > todayISO()) phcNo('invalid', 'date');
+    const k = ['UAH','USD','EUR'].includes(a.ccy) ? fxOf(a.ccy) : 0;
+    if(!(k > 0)) phcNo('invalid', 'ccy');
+    const sum = phcNum(a.amount, 'amount', 1e9);
+    const uah = Math.round(sum * k * 100) / 100;
+    if(!(uah > 0)) phcNo('invalid', 'amount');
+    const row = manualRow({ date, name, uah, income: !!a.income, cat, sub });
+    w.manualTx.push(row);
+    return { receipt: { uah }, entry: { name: row.merchant, was: null,
+      now: `${a.income ? '+' : '−'}${fmt2_(sum)} ${a.ccy}`, u: { id: row.id, made: phcCopy(row) } } };
+  },
+
+  /* Нічого не міняє, тож у список змін не пишеться; сам синк стартує після відповіді. */
+  bank_sync(){
+    if(!(window.__BOOT__ && window.__BOOT__.hasToken)) phcNo('missing');
+    if(performance.now() - PHC_BANKED < PHC_BANK_REST) phcNo('changed');
+    return { receipt: {}, sync: true };
+  },
+
   undo(w, a){
     const e = w.phoneDone.find(x => x.id === a.of);
     if(!e) phcNo('missing');
@@ -2034,6 +2279,10 @@ const PHC_OPS = {
     return { receipt, entry: { of: a.of, kind: e.k, name: e.name, was: e.now, now: e.was } };
   },
 };
+
+/* Що стан памʼятає про «повернуто»: у ручного боргу — прапорець, у боргу за операцією — запис. */
+const phcDebtRec = (w, id) => phcCopy(id.startsWith('dm:')
+  ? w.debtsMan.find(m => m.id === id)?.back : w.txDebts[id]) ?? null;
 
 /* Усе, що про одну підписку памʼятає стан; `null` — запису немає. */
 const phcSub = (w, key) => phcCopy({ off: w.subsOff.includes(key),
@@ -2110,7 +2359,74 @@ const PHC_UNDO = {
   },
 };
 /* В обидва боки — те саме: повернути, що памʼятав стан про цю підписку. */
-PHC_UNDO.subscription_off = PHC_UNDO.subscription_restore;
+PHC_UNDO.subscription_off = PHC_UNDO.subscription_find = PHC_UNDO.subscription_restore;
+/* Нову підписку прибираємо, лише поки її не міняли. */
+PHC_UNDO.subscription_save = (w, u) => {
+  if(!u.made) return PHC_UNDO.subscription_restore(w, u);
+  const at = w.subsMan.findIndex(m => m.key === u.key);
+  if(at < 0 || !phcSame(w.subsMan[at], u.made) || w.subsOff.includes(u.key)) phcNo('changed');
+  w.subsMan.splice(at, 1);
+  return {};
+};
+Object.assign(PHC_UNDO, {
+  op_category(w, u){
+    if(!u.rule){
+      if(!phcSame(w.txCats[u.op] ?? null, u.now)) phcNo('changed');
+      phcPut(w.txCats, u.op, u.was);
+      return {};
+    }
+    const at = w.rules.findIndex(r => phcSame(r, u.rule));
+    if(at < 0) phcNo('changed');
+    w.rules.splice(at, 1);
+    /* Перше правило сильніше. Новіші за скасоване (їх `at`) лишаються попереду: інакше
+       повернуте старе забрало б операції в правила, якого ніхто не чіпав. */
+    for(const [i, r] of u.gone) w.rules.splice(Math.min(at + i, w.rules.length), 0, phcCopy(r));
+    /* Позначку, поставлену вже після правила, не затираємо. */
+    for(const [id, v] of Object.entries(u.wiped)) if(!Object.hasOwn(w.txCats, id)) w.txCats[id] = phcCopy(v);
+    return {};
+  },
+  op_note(w, u){
+    if((w.txNotes[u.op] || '') !== u.now) phcNo('changed');
+    phcPut(w.txNotes, u.op, u.was || null);
+    return {};
+  },
+  op_tag(w, u){
+    if(!phcSame([w.txTags[u.op] ?? null, w.txDebts[u.op] ?? null], u.now)) phcNo('changed');
+    phcPut(w.txTags, u.op, u.was[0]);
+    phcPut(w.txDebts, u.op, u.was[1]);
+    return {};
+  },
+  op_refund(w, u){
+    if(!phcSame([w.refunds[u.op] ?? null, w.txCats[u.op] ?? null], u.now)) phcNo('changed');
+    phcPut(w.refunds, u.op, u.was[0]);
+    phcPut(w.txCats, u.op, u.was[1]);
+    return {};
+  },
+  debt_add(w, u){
+    const at = w.debtsMan.findIndex(x => x.id === u.id);
+    if(at < 0 || !phcSame(w.debtsMan[at], u.made)) phcNo('changed');
+    w.debtsMan.splice(at, 1);
+    return {};
+  },
+  debt_back(w, u){
+    if(!phcSame(phcDebtRec(w, u.id), u.now)) phcNo('changed');
+    if(!u.id.startsWith('dm:')) phcPut(w.txDebts, u.id, u.was);
+    else w.debtsMan.find(m => m.id === u.id).back = !!u.was;
+    return {};
+  },
+  /* Прибираємо, лише поки запис той самий і на нього нічого не навішено: інакше
+     разом з операцією зникли б і правки людини. */
+  cash_add(w, u){
+    const at = w.manualTx.findIndex(m => m.id === u.id);
+    const hung = [w.txCats, w.txNotes, w.txTags, w.txDebts, w.refunds].some(m => Object.hasOwn(m, u.id))
+      || Object.values(w.refunds).includes(u.id)
+      || w.invcLog.some(x => x.paid && x.paid.tx === u.id)       // інакше рахунок лишився б оплаченим нічим
+      || [...Object.values(w.subsOn), ...w.subsMan].some(s => s && (s.txIds || []).includes(u.id));
+    if(at < 0 || !phcSame(w.manualTx[at], u.made) || hung) phcNo('changed');
+    w.manualTx.splice(at, 1);
+    return {};
+  },
+});
 function phcUndoIn(w, of){
   const e = w.phoneDone.find(x => x.id === of);
   if(!e) phcNo('missing');
@@ -2152,7 +2468,11 @@ function phcJob(w, id, change){
 
 const PHC_SAID = { project_save:'кошторис збережено', project_status:'стан проєкту змінено',
   invoice_create:'рахунок виставлено', invoice_paid:'оплату оновлено',
-  subscription_restore:'підписку відновлено', subscription_off:'підписку вимкнено', undo:'зміну скасовано' };
+  subscription_restore:'підписку відновлено', subscription_off:'підписку вимкнено',
+  subscription_find:'відповідь про підписку збережено', subscription_save:'підписку збережено',
+  op_category:'категорію змінено', op_note:'примітку змінено', op_tag:'мітку змінено',
+  op_refund:'повернення позначено', debt_add:'борг додано', debt_back:'борг оновлено',
+  cash_add:'операцію додано', undo:'зміну скасовано' };
 
 /* Поки йде запис зміни, знімок чекає: Rust відповідає телефонові одразу після
    диска, той тут же просить дані, і прохання випереджає phcCommit — телефон
@@ -2184,6 +2504,9 @@ async function phcRun(cmd){
     if(written){ PHC_WRITING = null; written(); }
     if(held) storeRelease();
   }
+  /* Банк оновлюється довго й сам показує хід: чекати його в черзі команд означало б
+     тримати всі наступні. Уже оновлює — monoRun вийде одразу. */
+  if(job && job.sync) monoRun(0).finally(() => { PHC_BANKED = performance.now(); });
   /* Окремо від запису, як і в команд Claude: збій тосту чи файла після вже
      зробленої зміни не має її скасовувати. Без сум і назв. */
   if(!job || !PHC_SAID[job.kind]) return;
@@ -2200,7 +2523,8 @@ if(D.onPhoneChange) D.onPhoneChange(c => { INBOX_Q = INBOX_Q.then(() => phcRun(c
 /* Mac не смикається: доки курсор у полі кошторису чи рахунку, перемальовування
    чекає, поки поле втратить фокус. */
 const phcTyping = () => { const a = document.activeElement;
-  return !!a && a.matches('input:not([type=checkbox]),textarea') && !!a.closest('#pjOneView, #modal'); };
+  return !!a && (a.matches('[data-note],[data-dwho]')
+    || a.matches('input:not([type=checkbox]),textarea') && !!a.closest('#pjOneView, #modal')); };
 const phcLater = () => setTimeout(phcRedraw, 0);
 function phcRedraw(){
   document.removeEventListener('focusout', phcLater);
@@ -2208,6 +2532,10 @@ function phcRedraw(){
   inboxRedraw();
   try{ bizUi(); }catch(e){}
   try{ renderSubs(); }catch(e){}
+  const paint = PHC_PAINT;
+  PHC_PAINT = phcClean();
+  try{ if(paint.ops) render(); }catch(e){}
+  try{ paint.ids.forEach(id => syncTagUi(id)); if(paint.debts || paint.ids.size) renderDebts(); }catch(e){}
   phcLogPaint();
 }
 
@@ -2219,11 +2547,15 @@ function phcLine(e){
   const paid = v => v ? 'оплачено ' + v : 'не оплачено';
   const st = v => PJ_ST[v] ? PJ_ST[v].n : '—';
   const bill = v => v ? `${fmt2(v.total)} ${v.ccy}` : '—';
-  const sub = v => ({ off:'вимкнена', stopped:'зупинена', on:'активна' })[v] || '—';
-  const [title, show] = kind === 'project_status' ? ['Стан', st]
-    : kind === 'invoice_paid' ? ['Оплата', paid]
-    : kind === 'invoice_create' ? ['Рахунок', bill]
-    : kind === 'subscription_restore' || kind === 'subscription_off' ? ['Підписка', sub] : ['Кошторис', sum];
+  const sub = v => ({ off:'вимкнена', stopped:'зупинена', on:'активна', find:'знайдена' })[v] || '—';
+  /* Решта видів тримає у `was`/`now` уже готові слова: що саме було, знає лише команда.
+     Суми в них справжні, тож режим скріншоту ховає їх тут, а не під час запису. */
+  const said = v => v == null ? '—' : scrnTxt(v);
+  const [title, show] = ({ project_status: ['Стан', st], invoice_paid: ['Оплата', paid],
+    invoice_create: ['Рахунок', bill], subscription_restore: ['Підписка', sub], subscription_off: ['Підписка', sub],
+    subscription_find: ['Підписка', sub], subscription_save: ['Підписка', said], op_category: ['Категорія', said],
+    op_note: ['Примітка', said], op_tag: ['Мітка', said], op_refund: ['Повернення', said],
+    debt_add: ['Борг', said], debt_back: ['Борг', said], cash_add: ['Готівка', said] })[kind] || ['Кошторис', sum];
   return { title: `${e.of ? 'Скасування: ' + title.toLowerCase() : title} · ${e.name}`,
     text: `${pjLogDate(e.at)} · ${show(e.was)} → ${show(e.now)}${e.undone ? ' · скасовано' : ''}` };
 }

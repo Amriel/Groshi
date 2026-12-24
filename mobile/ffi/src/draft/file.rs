@@ -3,20 +3,22 @@
 //! відмова.
 
 use phone_core::{
-    Ccy, Change, Format, InvoiceDraft, PaidChange, Prices, ProjectDraft, Restore, RowDraft, Status,
-    StatusChange, SwitchOff, Unit,
+    CashAdd, Ccy, Change, DebtAdd, DebtBack, Every, FindAnswer, Format, InvoiceDraft, OpCategory,
+    OpNote, OpRefund, OpTag, PaidChange, Price, Prices, ProjectDraft, Restore, RowDraft, Status,
+    StatusChange, SubscriptionDraft, SwitchOff, Tag, Unit,
 };
 use zeroize::Zeroizing;
 
 use super::ask::{Typed, Waiting};
+use super::entry::{Entry, FIELDS, FORMS};
 use super::model::{Bad, Draft, DraftRow, Num, Text};
 use super::outbox::{Last, Pending, Slot};
 use super::pick::Picked;
-use super::State;
+use super::{State, UndoPlace};
 use crate::invoice::{InvoiceCurrency, InvoiceFormat, PriceKind, SavedForm};
 
 /// Версію 1 (без питань «Порадникові») досі читаємо: там набране й черга команд.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 #[derive(Default)]
 struct W(Zeroizing<Vec<u8>>);
@@ -135,6 +137,25 @@ codes!(
     [Status::Active, Status::Done, Status::Paid]
 );
 codes!(w_ccy, r_ccy, Ccy, [Ccy::Usd, Ccy::Eur, Ccy::Uah]);
+codes!(
+    w_tag,
+    r_tag,
+    Tag,
+    [Tag::Debt, Tag::Rent, Tag::Family, Tag::Gift]
+);
+codes!(
+    w_every,
+    r_every,
+    Every,
+    [
+        Every::Week,
+        Every::TwoWeeks,
+        Every::Month,
+        Every::Quarter,
+        Every::Half,
+        Every::Year
+    ]
+);
 codes!(w_prices, r_prices, Prices, [Prices::Net, Prices::WithTax]);
 codes!(
     w_format,
@@ -445,6 +466,74 @@ fn w_change(w: &mut W, change: &Change) {
             w.str(&o.key);
             w.bool(o.live);
         }
+        Change::SubscriptionFind(f) => {
+            w.u8(8);
+            w.str(&f.key);
+            w.bool(f.mine);
+        }
+        Change::SubscriptionSave(d) => {
+            w.u8(9);
+            w.opt_str(d.key.as_ref());
+            w.opt_str(d.mark.as_ref());
+            w.opt_str(d.name.as_ref());
+            w.opt(d.price.as_ref(), |w, p| {
+                w.f64(p.amount);
+                w.str(&p.ccy);
+            });
+            w.opt(d.period.as_ref(), w_every);
+            w.opt_str(d.next.as_ref());
+            w.opt_str(d.cat.as_ref());
+            w.opt_str(d.note.as_ref());
+        }
+        Change::OpCategory(c) => {
+            w.u8(10);
+            w.str(&c.op);
+            w.str(&c.cat);
+            w.opt_str(c.sub.as_ref());
+            w.opt_str(c.like.as_ref());
+        }
+        Change::OpNote(n) => {
+            w.u8(11);
+            w.str(&n.op);
+            w.opt_str(n.was.as_ref());
+            w.str(&n.note);
+        }
+        Change::OpTag(t) => {
+            w.u8(12);
+            w.str(&t.op);
+            w.opt(t.tag.as_ref(), w_tag);
+            w.opt_str(t.who.as_ref());
+        }
+        Change::OpRefund(o) => {
+            w.u8(13);
+            w.str(&o.op);
+            w.bool(o.refund);
+            w.opt_str(o.of.as_ref());
+        }
+        Change::DebtAdd(d) => {
+            w.u8(14);
+            w.str(&d.who);
+            w.f64(d.amount);
+            w.str(&d.date);
+            w.opt_str(d.note.as_ref());
+        }
+        Change::DebtBack(d) => {
+            w.u8(15);
+            w.str(&d.key);
+            w.bool(d.back);
+        }
+        Change::CashAdd(c) => {
+            w.u8(16);
+            w.bool(c.income);
+            w.str(&c.name);
+            w.f64(c.amount);
+            w_ccy(w, &c.ccy);
+            w.str(&c.date);
+            w.str(&c.cat);
+            w.opt_str(c.sub.as_ref());
+        }
+        // У черзі не буває: лише щоб перелік був повний.
+        Change::BankSync {} => w.u8(17),
     }
 }
 
@@ -512,7 +601,117 @@ fn r_change(r: &mut R) -> Option<Change> {
             key: r.str()?,
             live: r.bool()?,
         }),
+        8 => Change::SubscriptionFind(FindAnswer {
+            key: r.str()?,
+            mine: r.bool()?,
+        }),
+        9 => Change::SubscriptionSave(SubscriptionDraft {
+            key: r.opt_str()?,
+            mark: r.opt_str()?,
+            name: r.opt_str()?,
+            price: r.opt(|r| {
+                Some(Price {
+                    amount: r.f64()?,
+                    ccy: r.str()?,
+                })
+            })?,
+            period: r.opt(r_every)?,
+            next: r.opt_str()?,
+            cat: r.opt_str()?,
+            note: r.opt_str()?,
+        }),
+        10 => Change::OpCategory(OpCategory {
+            op: r.str()?,
+            cat: r.str()?,
+            sub: r.opt_str()?,
+            like: r.opt_str()?,
+        }),
+        11 => Change::OpNote(OpNote {
+            op: r.str()?,
+            was: r.opt_str()?,
+            note: r.str()?,
+        }),
+        12 => Change::OpTag(OpTag {
+            op: r.str()?,
+            tag: r.opt(r_tag)?,
+            who: r.opt_str()?,
+        }),
+        13 => Change::OpRefund(OpRefund {
+            op: r.str()?,
+            refund: r.bool()?,
+            of: r.opt_str()?,
+        }),
+        14 => Change::DebtAdd(DebtAdd {
+            who: r.str()?,
+            amount: r.f64()?,
+            date: r.str()?,
+            note: r.opt_str()?,
+        }),
+        15 => Change::DebtBack(DebtBack {
+            key: r.str()?,
+            back: r.bool()?,
+        }),
+        16 => Change::CashAdd(CashAdd {
+            income: r.bool()?,
+            name: r.str()?,
+            amount: r.f64()?,
+            ccy: r_ccy(r)?,
+            date: r.str()?,
+            cat: r.str()?,
+            sub: r.opt_str()?,
+        }),
+        17 => Change::BankSync {},
         _ => return None,
+    })
+}
+
+fn w_entry(w: &mut W, e: &Entry) {
+    w.u8(e.form);
+    w.str(&e.target);
+    w.list(&e.values, |w, (field, text)| {
+        w.u8(*field);
+        w.str(text);
+    });
+    w.opt(e.sent.as_ref(), |w, id| w.0.extend_from_slice(id));
+}
+
+fn r_entry(r: &mut R) -> Option<Entry> {
+    Some(Entry {
+        form: r.u8().filter(|f| *f < FORMS)?,
+        target: r.str()?,
+        values: r.list(|r| Some((r.u8().filter(|f| *f < FIELDS)?, r.str()?)))?,
+        sent: r.opt(R::array)?,
+    })
+}
+
+codes!(
+    w_place,
+    r_place,
+    UndoPlace,
+    [
+        UndoPlace::Estimates,
+        UndoPlace::Subscriptions,
+        UndoPlace::Operations,
+        UndoPlace::Debts
+    ]
+);
+
+fn r_last(r: &mut R, version: u8) -> Option<Last> {
+    let id = r.array()?;
+    let project = r.str()?;
+    let what = r.str()?;
+    let invoice = r.bool()?;
+    let place = if version > 3 {
+        r_place(r)?
+    } else {
+        Last::place_of_old(&what, invoice)
+    };
+    Some(Last {
+        id,
+        project,
+        what,
+        invoice,
+        place,
     })
 }
 
@@ -562,6 +761,7 @@ pub(super) fn encode(state: &State) -> Option<Zeroizing<Vec<u8>>> {
         && state.typed.is_empty()
         && state.asked.is_none()
         && state.picks.is_empty()
+        && state.entries.is_empty()
     {
         return None;
     }
@@ -577,11 +777,13 @@ pub(super) fn encode(state: &State) -> Option<Zeroizing<Vec<u8>>> {
         w.str(&last.project);
         w.str(&last.what);
         w.bool(last.invoice);
+        w_place(w, &last.place);
     });
     w.list(&state.forms, w_form);
     w.list(&state.typed, w_typed);
     w.opt(state.asked.as_ref(), w_waiting);
     w.list(&state.picks, w_picked);
+    w.list(&state.entries, w_entry);
     Some(w.0)
 }
 
@@ -594,14 +796,7 @@ pub(super) fn decode(plain: &[u8]) -> Option<State> {
     let mut state = State {
         drafts: r.list(r_draft)?,
         pending: r.list(r_pending)?,
-        last: r.opt(|r| {
-            Some(Last {
-                id: r.array()?,
-                project: r.str()?,
-                what: r.str()?,
-                invoice: r.bool()?,
-            })
-        })?,
+        last: r.opt(|r| r_last(r, version))?,
         forms: r.list(r_form)?,
         ..State::default()
     };
@@ -611,6 +806,9 @@ pub(super) fn decode(plain: &[u8]) -> Option<State> {
     }
     if version > 2 {
         state.picks = r.list(r_picked)?;
+    }
+    if version > 3 {
+        state.entries = r.list(r_entry)?;
     }
     r.0.is_empty().then_some(state)
 }

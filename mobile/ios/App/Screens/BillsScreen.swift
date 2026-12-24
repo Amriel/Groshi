@@ -17,6 +17,7 @@ struct BillsScreen: View {
     let model: AppModel
     let ledger: Ledger
     let periods: Periods
+    @Binding var tab: Tab
     @Environment(\.shownReach) private var reach
 
     var body: some View {
@@ -28,7 +29,7 @@ struct BillsScreen: View {
             switch periods.part {
             case .projects: ProjectsList(model: model, ledger: ledger, periods: periods)
             case .bills: BillsList(model: model, ledger: ledger)
-            case .debts: DebtsList(model: model, ledger: ledger, periods: periods)
+            case .debts: DebtsList(model: model, ledger: ledger, periods: periods, tab: $tab)
             }
         }
     }

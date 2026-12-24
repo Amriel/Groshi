@@ -876,6 +876,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         balance: _,
         in_op,
         rate: _,
+        refund: _,
         refund_of: _,
         refunded_by: _,
         pair: _,

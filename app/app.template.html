@@ -5011,6 +5011,20 @@ addEventListener('click', async e=>{
   }
 }, true);
 
+/* Запис ручної операції — один на вікно Mac і команду з телефона: інакше операція
+   з телефона відрізнялась би від набраної тут. */
+function manualRow({date, name, uah, income, cat, sub}){
+  return {
+    id: 'man_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    date, time: '',
+    merchant: name.trim(),
+    amount: uah,
+    dir: income ? 'income' : 'expense',
+    cat: cat || 'Інше', sub: sub || cat || 'Інше',
+    conf: 'manual', mcc: '', account: 'Вручну', manual: true,
+  };
+}
+
 /* ── додати операцію руками ───────────────────────────────────────
    Дата — текстом РРРР-ММ-ДД, а не своїм календарем: вікно й так несе
    пʼять полів, а помилку формату видно в живому підписі одразу. */
@@ -5037,15 +5051,8 @@ async function addManualTx(){
   if(!r || !r.name) return;
   const a = numUA(r.amt);
   if(!(a > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(r.date||'')) return;
-  const rec = {
-    id: 'man_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-    date: r.date, time: '',
-    merchant: r.name.trim(),
-    amount: Math.round(a * baseK() * 100) / 100,      // всередині — завжди гривня
-    dir: r.income ? 'income' : 'expense',
-    cat: r.cat || 'Інше', sub: r.sub || r.cat || 'Інше',
-    conf: 'manual', mcc: '', account: 'Вручну', manual: true,
-  };
+  const rec = manualRow({date: r.date, name: r.name, income: r.income, cat: r.cat, sub: r.sub,
+    uah: Math.round(a * baseK() * 100) / 100});       // всередині — завжди гривня
   MANUAL.push(rec); saveManual();
   TX.push(rec);
   invalidate(); invalidateSubs(); dpInvalidate(); render();
@@ -5064,6 +5071,19 @@ async function delManualTx(id){
   invalidate(); invalidateSubs(); dpInvalidate(); render();
 }
 
+/* Повернути можна лише витрату, не пізнішу за надходження. */
+const refundFits = (src, t) => src.dir === 'expense'
+  && new Date(src.time || src.date) <= new Date(t.time || t.date);
+/* `of` — id покупки або null (її немає в даних). `w` — `{refunds, txCats}`: справжні
+   з кнопки чи копії з команди телефона.
+   Повернення живе в категорії покупки — інакше воно віднімається не звідти, звідки
+   пішли гроші. */
+function refundPut(w, t, of){
+  w.refunds[t.id] = of === null ? 1 : of;
+  const src = of === null ? null : TX.find(x => x.id === of);
+  if(src) w.txCats[t.id] = [catOf(src), subOf(src)];
+}
+
 /* ── «це повернення» руками ───────────────────────────────────────
    Автоматика бачить споріднену назву й ту саму суму. Коли банк
    вигадливіший, лишається сказати самому: вікно показує покупки, до
@@ -5072,8 +5092,7 @@ async function markRefund(id){
   const t = TX.find(x => x.id === id);
   if(!t || t.dir !== 'income') return;
   const day = new Date(t.time || t.date);
-  const near = TX.filter(x => x.dir === 'expense'
-      && new Date(x.time || x.date) <= day
+  const near = TX.filter(x => refundFits(x, t)
       && day - new Date(x.time || x.date) < 180 * 86400e3)
     .map(x => ({x, near: Math.abs(x.amount - t.amount) / Math.max(1, t.amount),
                 same: !!(x.opAmount && t.opAmount && x.currency === t.currency
@@ -5084,7 +5103,8 @@ async function markRefund(id){
     await uiAsk({input:false, ok:'Зрозуміло', cancel:'Закрити', title:'Немає до чого привʼязати',
       text:'За останні пів року немає жодної витрати, яку це зарахування могло б повернути. '
          + 'Позначу його просто як повернення — воно перестане рахуватись доходом.'});
-    RFN[t.id] = 1; saveRfn(); invalidate(); invalidateSubs(); dpInvalidate(); render();
+    refundPut({refunds: RFN, txCats: TXCAT}, t, null);
+    saveRfn(); invalidate(); invalidateSubs(); dpInvalidate(); render();
     return;
   }
   const pick = await uiPick({
@@ -5095,14 +5115,8 @@ async function markRefund(id){
       h: `−${amt2(x.amount)}${same ? ' · та сама сума у валюті' : ''}`
     })).concat([{v:'__none', n:'Покупки немає в даних', h:'просто не рахувати доходом'}])});
   if(!pick) return;
-  RFN[t.id] = pick === '__none' ? 1 : pick;
-  /* Повернення живе в категорії покупки — інакше воно віднімається не
-     звідти, звідки пішли гроші. */
-  if(pick !== '__none'){
-    const src = TX.find(x => x.id === pick);
-    if(src) TXCAT[t.id] = [catOf(src), subOf(src)];
-    saveTxCats();
-  }
+  refundPut({refunds: RFN, txCats: TXCAT}, t, pick === '__none' ? null : pick);
+  if(pick !== '__none') saveTxCats();
   saveRfn(); invalidate(); invalidateSubs(); dpInvalidate(); render();
 }
 
@@ -5162,6 +5176,21 @@ function matchGuess(name){
   return bestN > 1 ? best : '';
 }
 
+/* Правило «усі такі» — одна функція на вікно Mac і команду з телефона (там `w` —
+   копії). Правило з тією ж умовою витісняється, нове стає першим, а ручні позначки
+   тих, кого воно ловить, прибираються: дві правди зайві. */
+const ruleSame = (a, b) => ['match', 'acc', 'amt'].every(k => (a[k] || '') === (b[k] || ''));
+function ruleAdd(w, cond, cat, sub){
+  const rule = {cat, sub};
+  if(cond.match) rule.match = cond.match;
+  if(cond.acc)   rule.acc   = cond.acc;
+  if(cond.amt)   rule.amt   = cond.amt;
+  w.rules = [rule, ...w.rules.filter(x => !ruleSame(x, rule))];
+  const hits = hitsOf(rule);
+  for(const x of hits) delete w.txCats[x.id];
+  return {rule, hits};
+}
+
 /* ── власна категорія для операції ────────────────────────────────
    Автоматика знає MCC і назву — і цього вистачає для «Сільпо», але не
    для «ГУК у N-ській обл/N.р-н/00000000». Такі речі знає лише людина,
@@ -5215,20 +5244,14 @@ async function recat(id){
   const cat = r.cat, sub = r.sub || cat;
   const cond = {match:(r.rule||'').trim(), acc:(r.acc||'').trim(), amt:(r.amt||'').trim()};
   if(cond.match || cond.acc || cond.amt){
-    const same = x => (x.match||'')===cond.match && (x.acc||'')===cond.acc && (x.amt||'')===cond.amt;
-    RULES = RULES.filter(x => !same(x));
-    const rule = {cat, sub};
-    if(cond.match) rule.match = cond.match;
-    if(cond.acc)   rule.acc   = cond.acc;
-    if(cond.amt)   rule.amt   = cond.amt;
-    RULES.unshift(rule);
+    const w = {rules: RULES, txCats: TXCAT};
+    const {hits} = ruleAdd(w, cond, cat, sub);
+    RULES = w.rules;
     store.set('rules', RULES);
-    // ручні позначки під це правило більше не потрібні — дві правди зайві
-    for(const x of hitsOf(rule)) delete TXCAT[x.id];
     /* Умови могли не покрити саму операцію, з якої вікно відкрили
        (звузили суму, вибрали інший рахунок). Тоді її позначаємо окремо —
        людина ж явно казала, до чого вона належить. */
-    if(!hitsOf(rule).some(x => x.id === t.id)) TXCAT[t.id] = [cat, sub];
+    if(!hits.some(x => x.id === t.id)) TXCAT[t.id] = [cat, sub];
   } else {
     TXCAT[t.id] = [cat, sub];
   }
@@ -5762,14 +5785,29 @@ const TAGN = Object.fromEntries(TAGS);
 let TXTAG = store.get('txTags', {});
 const saveTxTags = () => store.set('txTags', TXTAG);
 const txTag = id => TXTAG[id] || '';
-const tagOK = t => t.dir==='expense' && ['Перекази','Готівка'].includes(catOf(t));
+const TAG_CATS = ['Перекази','Готівка'];
+const tagOK = t => t.dir==='expense' && TAG_CATS.includes(catOf(t));
+/* Самі сховища приходять ззовні: кнопка дає справжні, команда з телефона — копії.
+   «Кому» і «повернуто» мають сенс лише при мітці «борг»: зняли її або змінили на
+   іншу — запис зникає, інакше в картці «Борги» лишився б борг, якого людина вже не
+   вважає боргом. */
+function tagPut(tags, debts, id, k){
+  if(k && TAGN[k]) tags[id] = k; else delete tags[id];
+  if(k !== 'debt') delete debts[id];
+}
+function debtPut(debts, id, patch){ debts[id] = {...(debts[id] || {who:'', back:false}), ...patch}; }
+/* Ручний борг (`dm:…`) і борг за операцією тримають «повернуто» в різних місцях. */
+function debtBackPut(man, debts, id, back){
+  if(!id.startsWith('dm:')){ debtPut(debts, id, {back}); return true; }
+  const m = man.find(x => x.id === id);
+  if(m) m.back = back;
+  return !!m;
+}
 function setTxTag(id, k){
-  if(k && TAGN[k]) TXTAG[id] = k; else delete TXTAG[id];
+  const owed = !!TXDEBT[id];
+  tagPut(TXTAG, TXDEBT, id, k);
   saveTxTags();
-  /* «Кому» і «повернуто» мають сенс лише при мітці «борг»: зняли її або
-     змінили на іншу — запис зникає, інакше в картці «Борги» лишився б
-     борг, якого людина вже не вважає боргом. */
-  if(k !== 'debt' && TXDEBT[id]){ delete TXDEBT[id]; saveTxDebts(); }
+  if(owed && !TXDEBT[id]) saveTxDebts();
 }
 
 /* ── борги, які винні МЕНІ ────────────────────────────────────────
@@ -5794,7 +5832,7 @@ function tagText(id){
   return ['борг', d.who, d.back && 'повернуто'].filter(Boolean).join(' · ');
 }
 function setTxDebt(id, patch){
-  TXDEBT[id] = {...txDebt(id), ...patch};
+  debtPut(TXDEBT, id, patch);
   saveTxDebts();
 }
 /* Усе, що показує мітку операції, оновлюється на місці: перемальовування
@@ -5843,8 +5881,9 @@ function refreshDebtNames(){
   dl.innerHTML = debtNames().map(v => `<option value="${esc(v)}"></option>`).join('');
 }
 function setDebtBack(id, back){
-  if(id.startsWith('dm:')){ const m = DEBTM.find(x => x.id === id); if(!m) return; m.back = back; saveDebtsMan(); }
-  else { setTxDebt(id, {back}); syncTagUi(id); }
+  if(!debtBackPut(DEBTM, TXDEBT, id, back)) return;
+  if(id.startsWith('dm:')) saveDebtsMan();
+  else { saveTxDebts(); syncTagUi(id); }
   renderDebts();
 }
 /* «Кому» зберігається на виході з поля (change = blur, Enter або вибір у
@@ -6057,9 +6096,12 @@ async function debtDel(id){
   DEBTM = DEBTM.filter(x => x.id !== id);
   saveDebtsMan(); renderDebts();
 }
-function setTxNote(id, txt){
+function notePut(notes, id, txt){
   txt = (txt||'').trim();
-  if(txt) TXNOTE[id] = txt; else delete TXNOTE[id];
+  if(txt) notes[id] = txt; else delete notes[id];
+}
+function setTxNote(id, txt){
+  notePut(TXNOTE, id, txt);
   saveTxNotes();
 }
 function setSubNote(key, txt){
@@ -6130,17 +6172,23 @@ async function subEdit(key){
   const ccy = (String(r.ccy||'UAH').trim().toUpperCase().match(/^[A-Z]{3}$/) || ['UAH'])[0];
   const patch = { merchant:(r.nm||'').trim() || s.merchant,
                   period: per, last, cat:(r.cat||'').trim() || s.cat };
-  /* У валюті зберігаємо ОБИДВА числа: famt — те, що людина платить
-     ($30), amount — гривневий еквівалент на момент правки, щоб старий
-     код, який про валюту не знає, не побачив порожнечі. */
-  if(amt > 0){
-    if(ccy === 'UAH'){ patch.amount = amt; patch.ccy = 'UAH'; patch.famt = 0; }
-    else { patch.famt = amt; patch.ccy = ccy; patch.amount = amt * (fxOf(ccy) || 1); }
-  }
-  if(key.startsWith('man:')){
-    const mm = SUBS_MAN.find(x=>x.key===key); if(mm) Object.assign(mm, patch);
-  } else SUBS_ON[key] = Object.assign({}, SUBS_ON[key], patch);
+  if(amt > 0) Object.assign(patch, subMoney(ccy, amt));
+  subPut({ subsOn:SUBS_ON, subsMan:SUBS_MAN }, key, patch);
   saveSubs(); renderSubs();
+}
+
+/* Сума підписки: у валюті зберігаємо ОБИДВА числа — famt те, що людина платить
+   ($30), amount гривневий еквівалент на момент правки, щоб старий код, який про
+   валюту не знає, не побачив порожнечі. `sum` — у валюті `ccy`. Одна функція на
+   форму, редагування, нову з операції й команду з телефона. */
+function subMoney(ccy, sum){
+  return ccy === 'UAH' ? { amount:sum, ccy:'UAH', famt:0 }
+    : { famt:sum, ccy, amount: sum * (fxOf(ccy) || 1) };
+}
+/* Правка лягає поверх: у доданої вручну — в її записі, у знайденої — в SUBS_ON. */
+function subPut(w, key, patch){
+  if(key.startsWith('man:')){ const m = w.subsMan.find(x=>x.key===key); if(m) Object.assign(m, patch); }
+  else w.subsOn[key] = Object.assign({}, w.subsOn[key], patch);
 }
 
 /* Дата ОСТАННЬОГО списання з дати наступного: так рахують і знайдені,
@@ -6194,8 +6242,7 @@ async function subNewFromTx(t){
   if(t.date > last) last = t.date;
   const s = { key:'man:'+Date.now(), merchant:(r.nm||'').trim() || t.merchant, period:per, last,
               cat:(r.cat||'').trim() || 'Підписки', txIds:[t.id], note:'' };
-  if(ccy === 'UAH'){ s.amount = amt; s.ccy = 'UAH'; s.famt = 0; }
-  else { s.famt = amt; s.ccy = ccy; s.amount = amt * (fxOf(ccy) || 1); }
+  Object.assign(s, subMoney(ccy, amt));
   SUBS_MAN.push(s);
   saveSubs(); invalidateSubs();
   appToast(`«${s.merchant}» додано до підписок · операцію привʼязано`);
@@ -10822,6 +10869,39 @@ function phoneSubBy(key){
   return [...subsMine(), ...subsCandidates(), ...subsOffList()].find(s => mark(s.key) === key);
 }
 
+/* Відбиток того, що можна правити: назва, валюта, сума у валюті підписки (без курсу:
+   він міняється сам), період, категорія, примітка. Дати немає — нове списання не
+   робить правку назви застарілою. */
+function phoneSubTerms(s){
+  const own = s.ccy && s.ccy !== 'UAH' && s.famt > 0;
+  return hash16(JSON.stringify([s.merchant, s.ccy || 'UAH', own ? s.famt : s.amount, perOf(s.period).k,
+    s.cat || '', (s.note || '').trim()]));
+}
+
+/* Чи пройде назва дослівно назад командою: Rust не приймає порожніх, із пробілами по
+   краях, з керівними знаками чи знаками напрямку письма й задовгих. */
+const phoneName = (v, max) => typeof v === 'string' && v !== '' && v === v.trim() && v.length <= max
+  && !/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(v);
+/* Що телефон може вибрати, правлячи операції й борги. Один прохід по TX: allSubs()
+   на кожну з сотень категорій коштував би мільйони порівнянь. */
+function phoneEdit(){
+  const cats = new Map();
+  for(const t of TX){
+    const c = catOf(t), s = subOf(t);
+    let subs = cats.get(c);
+    if(!subs) cats.set(c, subs = new Set());
+    if(s !== c) subs.add(s);
+  }
+  const uk = new Intl.Collator('uk').compare;
+  const names = v => [...v].filter(x => phoneName(x, 120)).sort(uk).slice(0, 500);
+  /* MONO_BUSY є лише в десктопі, ключ банку — теж. */
+  const bank = typeof MONO_BUSY !== 'undefined' && window.__BOOT__ && window.__BOOT__.hasToken;
+  return { cats: names(cats.keys()).map(name => ({ name, subs: names(cats.get(name)) })),
+    tags: TAGS.map(([key, name]) => ({ key, name })), tag_cats: [...TAG_CATS],
+    who: debtNames().filter(x => phoneName(x, 40)).slice(0, 500),
+    bank: !bank ? 'off' : MONO_BUSY ? 'busy' : 'idle' };
+}
+
 /* «Підписки» для телефона: свої, знайдені й вимкнені, тими самими функціями, що й екран.
    `place` — справжній id операції → її місце у знімку: не кожен id телефону
    годиться, а місце є завжди. */
@@ -10832,7 +10912,7 @@ function phoneSubs(mine, place, date){
     const own = s.ccy !== 'UAH' && /^[A-Z]{3}$/.test(s.ccy || '') && s.famt > 0 && Number.isFinite(s.famt);
     /* Без курсу в `amount` лишилася стара гривня: краще «невідомо». */
     const lost = subNoFx(s);
-    return { key: mark(s.key), name: phoneStr(s.merchant), cat: phoneStr(s.cat),
+    return { key: mark(s.key), mark: null, name: phoneStr(s.merchant), cat: phoneStr(s.cat),
       period: perOf(s.period).k, amount: lost ? null : num(s.amount),
       orig: own ? { amount:s.famt, ccy:s.ccy } : null, month: lost ? null : num(perMonth(s)),
       last: date(s.last), next: date(s.next), live: s.live !== undefined ? !!s.live : isLive(s),
@@ -10840,7 +10920,7 @@ function phoneSubs(mine, place, date){
       ops: [...new Set(subTxIds(s).map(id => place.get(id)))].filter(i => i !== undefined).sort((a,b) => a - b) };
   };
   const sum = subsTotals(mine);
-  return { subs: mine.slice(0, 500).map(s => one(s, false)),
+  return { subs: mine.slice(0, 500).map(s => ({ ...one(s, false), mark: phoneSubTerms(s) })),
     finds: subsCandidates().slice(0, 500).map(s => one(s, true)),
     subs_off: subsOffList().slice(0, 500).map(s => one(s, false)), can_sub_off: true,
     subs_month: num(sum.month), subs_year: num(sum.year) };
@@ -11128,10 +11208,10 @@ async function phoneData(){
       amount: income ? t.amount : -t.amount, account:str(t.account), hold:!!t.hold, orig,
       id: oid(t.id), sub: text(subOf(t)), mcc: +t.mcc > 0 && Number.isInteger(+t.mcc) ? +t.mcc : null,
       comment: text(t.comment), counter: text(t.counterName), note: text(t.note),
-      memo: text(txNote(t.id)), tag: text(tagText(t.id)),
+      memo: text(txNote(t.id)), tag: text(tagText(t.id)), tag_key: TAGN[txTag(t.id)] ? txTag(t.id) : null,
       cashback: own(t.cashback || null), commission: own(t.commission || null), balance: own(t.balance),
       in_op: inOp, rate: t.accRate > 0 ? num(t.accRate) : null,
-      refund_of: back ? oid(rfnOf(t)) : null, refunded_by: oid(refunded),
+      refund: !!back, refund_of: back ? oid(rfnOf(t)) : null, refunded_by: oid(refunded),
       pair: !back && !refunded ? oid(t.pair) : null, manual: !!t.manual };
     ops.push(op);
     real.set(op, t.id);
@@ -11183,16 +11263,17 @@ async function phoneData(){
       uah: k ? x.total * k : null, project: known.has(x.pj) ? x.pj : null, doc: invcDocOk(x, sign) });
   }
 
+  /* Менше за MAX_OPS у snapshot.rs; завеликий знімок Rust полегшує сам. */
+  const sent = ops.slice(0, 15000);
+  const place = new Map(sent.map((o,i) => [real.get(o), i]));
   const owed = debtItems().filter(x => Number.isFinite(x.amount));
   /* Місце людини, а не лише імʼя: два імені, що різняться номером телефону, після
      маски однакові. */
   const debt = (x, person) => ({ who: str(x.who).trim() || 'Без імені', note: x.note ? str(x.note) : null,
-    date: date(x.date), amount: x.amount, title: x.man ? null : str(x.title) || 'Операція', person });
+    date: date(x.date), amount: x.amount, title: x.man ? null : str(x.title) || 'Операція', person,
+    key: hash16(x.id), op: x.man ? null : place.get(x.id) ?? null });
   const debts = debtPeople(owed.filter(x => !x.back)).flatMap((g, n) => g.items.map(x => debt(x, n)));
 
-  /* Менше за MAX_OPS у snapshot.rs; завеликий знімок Rust полегшує сам. */
-  const sent = ops.slice(0, 15000);
-  const place = new Map(sent.map((o,i) => [real.get(o), i]));
   /* Назви MCC окремо: у кожній операції вони повторювалися б тисячі разів. */
   const mccs = [...new Set(sent.map(o => o.mcc))].filter(c => c && MCCNAME[c])
     .sort((a,b) => a - b).map(c => ({ code:c, name:str(MCCNAME[c]) }));
@@ -11245,6 +11326,7 @@ async function phoneData(){
     pays: pays.sort((a,b)=> a.date < b.date ? -1 : a.date > b.date ? 1 : 0),
     calendar,
     ...phoneSubs(mine, place, date),
+    edit: phoneEdit(),
     positions,
     invest: phoneInv(parts, date),
     invoices,
@@ -13841,8 +13923,8 @@ function mClear(){
     const raw = parseFloat(el('mAmt').value);
     /* Гривневу суму людина вводить у валюті ПОКАЗУ (лінза апки), а от
        $30 — це рівно $30, жодних перерахунків. */
-    const a = ccy === 'UAH' ? raw * baseK() : raw * (fxOf(ccy) || 1);
-    if(!n || !(a>0)){ toastSub('Вкажіть назву й суму'); return; }
+    const m = subMoney(ccy, ccy === 'UAH' ? raw * baseK() : raw);
+    if(!n || !(m.amount>0)){ toastSub('Вкажіть назву й суму'); return; }
     const per = sel.value, next = sdGet(el('mNext')) || todayISO();
     /* Зберігаємо ДАТУ ОСТАННЬОГО списання, а не наступного: далі все
        рахується від неї однаково і для знайдених, і для доданих вручну. */
@@ -13855,8 +13937,8 @@ function mClear(){
       const real = dates[dates.length-1];
       if(real > last) last = real;
     }
-    SUBS_MAN.push({key:'man:'+Date.now(), merchant:n, amount:a, period:per,
-                   ccy, famt: ccy === 'UAH' ? 0 : raw,
+    SUBS_MAN.push({key:'man:'+Date.now(), merchant:n, amount:m.amount, period:per,
+                   ccy:m.ccy, famt:m.famt,
                    last, cat: el('mCat').value.trim() || 'Підписки',
                    txIds: ids, note:''});
     saveSubs();

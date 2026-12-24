@@ -770,6 +770,78 @@ try {
     await done(page, errors, ctx);
   }
 
+  /* ── те, з чим телефон править: мітки, борги за операціями, відбитки, списки вибору ── */
+  {
+    const base = phoneState();
+    const long = 'я'.repeat(121);
+    const state = {...base, txTags: {...base.txTags, ph_spend: 'debt', ph_metro: 'bogus'},
+      txDebts: {ph_spend: {who: 'Ірина', back: false}},
+      txCats: {ph_metro: ['Дорога', 'Метро'], ph_big: [long, long], ph_abroad: [' з пробілом ', 'x']},
+      debtsMan: [...base.debtsMan, {id: 'dm:4', who: 'я'.repeat(41), amount: 1, date: '', note: '', back: false}]};
+    const {ctx, page, errors} = await open(browser, {state});
+    await page.waitForFunction(() => window.FX_NOW);
+    const s = await snap(page);
+    const op = title => s.ops.find(o => o.title === title);
+    assert.deepEqual([op('Пекарня на розі').tag_key, op('Навушники тестові').tag_key, op('Метро').tag_key], ['debt', 'gift', null]);
+    assert.ok(s.ops.every(o => 'tag_key' in o && !('memo_masked' in o)));
+    // Повернення в категорії руху між своїми лишається `move`: без окремої позначки телефон її не показав би.
+    assert.deepEqual([op('Повернення за навушники').refund, op('Пекарня на розі').refund], [true, false]);
+    const moved = await page.evaluate(async () => {
+      RFN['ph_movein'] = 1; invalidate();
+      const o = (await phoneData()).ops.find(x => x.title === 'З картки');
+      delete RFN['ph_movein']; invalidate();
+      return [o.kind, o.refund];
+    });
+    assert.deepEqual(moved, ['move', true]);
+    const debts = [...s.debts, ...s.debts_back];
+    assert.ok(debts.every(d => /^[0-9a-f]{16}$/.test(d.key) && 'op' in d && !('masked' in d)));
+    assert.equal(new Set(debts.map(d => d.key)).size, debts.length);
+    const mine = s.debts.find(d => d.who === 'Ірина');
+    assert.equal(s.ops[mine.op].title, 'Пекарня на розі', 'борг веде на свою операцію');
+    assert.equal(s.debts.find(d => d.who === 'Тарас').op, null);
+
+    const cat = n => s.edit.cats.find(c => c.name === n);
+    assert.deepEqual(cat('Дорога').subs, ['Метро']);
+    assert.ok(cat('Транспорт') && !cat('Транспорт').subs.includes('Транспорт'), 'підкатегорії, що дорівнює категорії, немає');
+    assert.ok(!s.edit.cats.some(c => c.name === long || c.name.startsWith(' ') || !c.name), 'назв, яких Rust не прийме, немає');
+    const names = s.edit.cats.map(c => c.name);
+    assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b, 'uk')));
+    assert.deepEqual(s.edit.tags, [{key: 'debt', name: 'борг'}, {key: 'rent', name: 'квартира'}, {key: 'family', name: 'рідним'},
+      {key: 'gift', name: 'подарунок'}]);
+    assert.deepEqual(s.edit.tag_cats, ['Перекази', 'Готівка']);
+    assert.deepEqual(s.edit.who, ['Ірина', 'Оля', 'Тарас']);
+    assert.equal(s.edit.bank, 'off', 'ключа банку немає');
+    assert.equal(await page.evaluate(async () => { window.__BOOT__.hasToken = true; return (await phoneData()).edit.bank; }), 'idle');
+    assert.equal(await page.evaluate(async () => { MONO_BUSY = true; const b = (await phoneData()).edit.bank; MONO_BUSY = false; return b; }), 'busy');
+
+    /* Відбиток підписки: від правки — інший, від курсу й нового списання — той самий. */
+    const marks = () => page.evaluate(() => Object.fromEntries(phoneSubs(subsMine(), new Map(), d => d || null).subs.map(x => [x.name, x.mark])));
+    const all = await snap(page);
+    assert.ok(all.subs.every(x => /^[0-9a-f]{16}$/.test(x.mark)) && [...all.finds, ...all.subs_off].every(x => x.mark === null));
+    const was = await marks();
+    await page.evaluate(() => { window.FX_NOW = {USD: 50, EUR: 55}; });
+    assert.deepEqual(await marks(), was, 'курс відбитка не міняє');
+    await page.evaluate(() => { window.FX_NOW = {USD: 40, EUR: 45};
+      TX.push({id: 'ph_new', date: todayISO(), time: '', merchant: 'Старий хостинг', amount: 415, dir: 'expense',
+        cat: 'Підписки', sub: 'Підписки', mcc: '', conf: 'mono', account: 'Чорна картка'});
+      SUBS_MAN.find(m => m.key === 'man:1').txIds = ['ph_new']; invalidate(); invalidateSubs(); });
+    assert.deepEqual(await marks(), was, 'нове списання відбитка не міняє');
+    for (const [field, value] of [['merchant', 'Інша назва'], ['amount', 999], ['period', 'year'], ['cat', 'Інше'], ['note', 'нова']]) {
+      const got = await page.evaluate(([field, value]) => { const m = SUBS_MAN.find(m => m.key === 'man:1'), keep = m[field];
+        m[field] = value; const row = phoneSubs(subsMine(), new Map(), d => d || null).subs.find(x => x.name === m.merchant);
+        m[field] = keep; return row.mark; }, [field, value]);
+      assert.notEqual(got, was['Інтернет вдома'], 'відбиток міняється: ' + field);
+    }
+    const usd = await page.evaluate(() => { const m = SUBS_MAN.find(m => m.key === 'man:2'); m.famt = 11;
+      return phoneSubs(subsMine(), new Map(), d => d || null).subs.find(x => x.name === m.merchant).mark; });
+    assert.notEqual(usd, was['Хмарне сховище'], 'і від суми у валюті');
+
+    const file = path.join(root, '.test-artifacts', 'phone_snap_edit.json');
+    fs.writeFileSync(file, JSON.stringify(await snap(page)));
+    cargoCheck(file);
+    await done(page, errors, ctx);
+  }
+
   /* ── тека штучних даних: не затирає чужого ── */
   {
     fs.mkdirSync(path.join(root, '.test-artifacts'), {recursive: true});

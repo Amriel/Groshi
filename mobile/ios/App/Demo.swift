@@ -155,6 +155,7 @@ struct Demo {
             if form.view().openQuestion != nil { desk.fill { form.setReplace(replace: false) } }
             await model.issueInvoice(form)
         }
+        if let sheet, sheet.hasPrefix("form:") { rehearseForm(String(sheet.dropFirst(5)), model, ledger, desk) }
         if act != nil, screen == "advisor" || page == .chat(nil) {
             let chat: String? = if case .chat(let id) = page { id } else { nil }
             desk.setQuestion(chat, "А якщо відкладати 10 000 на місяць?")
@@ -173,6 +174,39 @@ struct Demo {
         guard let view = desk.estimate(ledger, key, now: model.now) else { return }
         if sheet == "menu" { model.presentEstimateMenu(ledger, view) }
         if sheet == "row", let row = view.rows.dropFirst(pick ?? 0).first { model.presentRow(key: key, row: row.row) }
+    }
+
+    /// `form:cash`, `sub`, `debt`, `edit`, `cat`, `like`, `note`, `who`, `refund`; операція — за `-choice`.
+    @MainActor
+    private func rehearseForm(_ name: String, _ model: AppModel, _ ledger: Ledger, _ desk: Desk) {
+        let at = UInt32(choice)
+        let op = ledger.opCard(id: at, now: model.now)?.edit?.id ?? ""
+        let back = { @MainActor in model.closeSheet() }
+        let set: @MainActor (FormKind, FormFieldId, String) -> Void = { kind, id, text in
+            _ = desk.edit { $0.setForm(ledger: ledger, kind: kind, id: id, text: text, now: model.now) }
+        }
+        switch name {
+        case "cash":
+            if act != nil {
+                set(.cash, .name, "Ринок")
+                set(.cash, .amount, "350")
+            }
+            model.presentEntry(.cash)
+        case "sub": model.presentEntry(.newSubscription)
+        case "debt": model.presentEntry(.newDebt)
+        case "edit":
+            guard let key = ledger.regulars(now: model.now).active.first?.key else { return }
+            model.presentEntry(.subscription(key: key), back: back)
+        case "cat": model.presentEntry(.opCategory(op: op), back: back)
+        case "like":
+            set(.opCategory(op: op), .scope, "like")
+            model.presentEntry(.opCategory(op: op), back: back)
+        case "note": model.presentEntry(.opNote(op: op), back: back)
+        case "who": model.presentEntry(.opDebt(op: op), back: back)
+        case "refund": model.presentRefund(op, back: back)
+        case "done": model.presentDone(Phrase(text: "Операцію додано", hidden: "Операцію додано"))
+        default: break
+        }
     }
 
     @MainActor

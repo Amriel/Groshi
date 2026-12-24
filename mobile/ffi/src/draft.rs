@@ -5,10 +5,12 @@
 //! `sealed()`.
 
 pub(crate) mod ask;
+pub(crate) mod entry;
 mod file;
 pub(crate) mod model;
 pub(crate) mod outbox;
 pub(crate) mod pick;
+mod quick;
 pub(crate) mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +20,7 @@ use phone_core::{
 };
 
 use crate::invoice::SavedForm;
+use crate::ledger::edit::{debt_by, lookup};
 use crate::ledger::Ledger;
 use crate::money::Phrase;
 use crate::when::Date;
@@ -52,7 +55,7 @@ fn gone() -> DraftError {
     refused("Такого проєкту вже немає")
 }
 
-fn no_rights() -> DraftError {
+pub(crate) fn no_rights() -> DraftError {
     refused(&format!("Зміни з телефона вимкнені. {}", outbox::ENABLE))
 }
 
@@ -70,6 +73,8 @@ pub(crate) struct State {
     pub asked: Option<ask::Waiting>,
     /// Вибрані на телефоні модель і effort, по одному запису на спосіб.
     pub picks: Vec<pick::Picked>,
+    /// Набране у формах підписок, операцій, боргів і готівки; новіше в кінці.
+    pub entries: Vec<entry::Entry>,
     /// Ключ файла; `None` лише в порожнього стану до `Drafts::open`.
     pub key: Option<Secret>,
 }
@@ -120,20 +125,29 @@ impl State {
         self.pending.iter().any(|p| p.doubt)
     }
 
-    /// Назва проєкту — з чернетки, а без неї зі знімка — чи підписки.
-    fn name_of<'a>(&'a self, snap: &'a Snapshot, key: &str) -> Option<&'a str> {
-        self.draft(key)
-            .map(|d| d.name.text.as_str())
-            .or_else(|| project(snap, key).map(|p| p.name.as_str()))
-            .or_else(|| subscription(snap, key))
+    /// Назва того, чого стосується зміна: проєкту (з чернетки, а без неї зі
+    /// знімка), підписки, операції чи боржника.
+    fn name_of<'a>(&'a self, snap: &'a Snapshot, place: UndoPlace, key: &str) -> Option<&'a str> {
+        match place {
+            UndoPlace::Estimates => self
+                .draft(key)
+                .map(|d| d.name.text.as_str())
+                .or_else(|| project(snap, key).map(|p| p.name.as_str())),
+            UndoPlace::Subscriptions => subscription(snap, key).or_else(|| {
+                let found = snap.finds.iter().find(|r| r.key == key);
+                found.map(|r| r.name.as_str())
+            }),
+            UndoPlace::Operations => lookup(snap, key).map(|(_, op)| op.title.as_str()),
+            UndoPlace::Debts => debt_by(snap, key).map(|(d, _)| d.who.as_str()),
+        }
     }
 
     pub(crate) fn row(&self, snap: &Snapshot, p: &Pending) -> PendingRow {
-        let name = self.name_of(snap, p.slot.target());
+        let name = self.name_of(snap, outbox::place(&p.change), p.slot.target());
         let mut title = p.title(name.unwrap_or_default());
         if let (Change::Undo { of }, Some(last)) = (&p.change, &self.last) {
             if last.is(of) {
-                let what = last.title(self.name_of(snap, &last.project));
+                let what = last.title(self.name_of(snap, last.place, &last.project));
                 title = format!("{title} · {what}");
             }
         }
@@ -191,14 +205,23 @@ pub struct Outgoing {
     pub note: Option<String>,
 }
 
+/// До якого розділу належить зміна.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UndoPlace {
+    Estimates,
+    Subscriptions,
+    Operations,
+    Debts,
+}
+
 /// Що саме скасує «Скасувати останню зміну».
 #[derive(uniffi::Record)]
 pub struct UndoView {
     pub title: String,
     /// Що станеться на Mac.
     pub text: String,
-    /// Скасується зміна підписки: кнопка потрібна й на її екрані.
-    pub subscription: bool,
+    /// Де кнопка потрібна ще й на самому екрані.
+    pub place: UndoPlace,
     /// Чому зараз не можна.
     pub blocked: Option<String>,
 }
@@ -373,11 +396,27 @@ impl Drafts {
         shown: Option<[f64; 3]>,
         uids: Vec<u32>,
     ) -> Result<Outgoing, DraftError> {
+        self.outgoing_from(slot, change, shown, uids, None)
+    }
+
+    /// `form` — форма, з якої ця команда: після «Готово» її набране зникне.
+    fn outgoing_from(
+        &self,
+        slot: Slot,
+        change: Change,
+        shown: Option<[f64; 3]>,
+        uids: Vec<u32>,
+        form: Option<(u8, String)>,
+    ) -> Result<Outgoing, DraftError> {
         let mut state = self.state();
         let mut next = state.clone();
         let (request, repeats) = next
             .stage(slot, change, shown, uids)
             .ok_or_else(|| refused("Немає системної випадковості"))?;
+        // Повторюється давніша команда: набране зараз у ній не їде.
+        if let Some((form, target)) = form.filter(|_| !repeats) {
+            next.sending(form, &target, request.order.id);
+        }
         let sealed = next
             .seal_bytes()
             .ok_or_else(|| refused("Не вдалося зашифрувати чернетки"))?;
@@ -839,24 +878,7 @@ impl Drafts {
     /// Попросити файл уже виставленого рахунку. Нічого не міняє, тож не
     /// запамʼятовується.
     pub fn prepare_file(&self, no: String) -> Result<Outgoing, DraftError> {
-        let id = phone_core::random_id().map_err(|_| refused("Немає системної випадковості"))?;
-        let order = phone_core::Order {
-            id,
-            change: Change::InvoiceDoc { no },
-        };
-        order
-            .check()
-            .map_err(|r| refused(&model::invalid_text(&r)))?;
-        Ok(Outgoing {
-            sealed: self.sealed()?,
-            request: Arc::new(Request {
-                order,
-                slot: None,
-                first: true,
-            }),
-            repeats_earlier: false,
-            note: None,
-        })
+        self.unkept(Change::InvoiceDoc { no })
     }
 
     /// Що скасує «Скасувати»; `None` — нічого.
@@ -864,14 +886,14 @@ impl Drafts {
         let state = self.state();
         let last = state.last.as_ref()?;
         Some(UndoView {
-            title: last.title(state.name_of(&ledger.snap, &last.project)),
+            title: last.title(state.name_of(&ledger.snap, last.place, &last.project)),
             text: if last.invoice {
                 "На Mac він лишиться в журналі як «не рахується». Клієнт міг його вже отримати."
             } else {
                 "На Mac повернеться те, що було до цієї зміни."
             }
             .into(),
-            subscription: subscription(&ledger.snap, &last.project).is_some(),
+            place: last.place,
             // Людина мала б на увазі саме непідтверджену, а скасувалася б давніша.
             blocked: state
                 .doubts()
@@ -932,6 +954,25 @@ impl Drafts {
 }
 
 impl Drafts {
+    /// Команда, що не займає місця в черзі: повтор їй не потрібен.
+    fn unkept(&self, change: Change) -> Result<Outgoing, DraftError> {
+        let id = phone_core::random_id().map_err(|_| refused("Немає системної випадковості"))?;
+        let order = phone_core::Order { id, change };
+        order
+            .check()
+            .map_err(|r| refused(&model::invalid_text(&r)))?;
+        Ok(Outgoing {
+            sealed: self.sealed()?,
+            request: Arc::new(Request {
+                order,
+                slot: None,
+                first: true,
+            }),
+            repeats_earlier: false,
+            note: None,
+        })
+    }
+
     fn checked(&self, slot: Slot, change: Change) -> Result<Outgoing, DraftError> {
         phone_core::Order {
             id: [0; 16],

@@ -53,9 +53,12 @@ fn op(day: &str, kind: OpKind, cat: &str, amount: f64) -> Op {
         in_op: None,
         rate: None,
         refund_of: None,
+        refund: false,
         refunded_by: None,
         pair: None,
         manual: false,
+        memo_masked: false,
+        tag_key: None,
     }
 }
 

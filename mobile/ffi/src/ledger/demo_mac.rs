@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use phone_core::{
-    Ccy, Change, Chat, Invoice, Order, Outcome, Project, Receipt, Refusal, Row, Said, Secret,
-    Snapshot, Status, Unit,
+    Bank, Ccy, Change, Chat, Debt, EditCat, Every, Invoice, Op, OpKind, Order, Orig, Outcome,
+    Project, Receipt, Refusal, Regular, Row, Said, Secret, Snapshot, Status, Tag, Unit,
 };
 use zeroize::Zeroizing;
 
@@ -15,6 +15,7 @@ use super::demo::{ANSWER, WHO};
 use crate::draft::ask::Asked;
 use crate::draft::outbox::Reply;
 use crate::estimate::{self, Line, Terms};
+use crate::when::Date;
 use crate::{keys, markup, AnswerEvents, Answered, Fetched, Ledger, Live, Phone, PhoneError};
 
 /// Крок відповіді в симуляторі: уся — за 6 с.
@@ -155,8 +156,13 @@ impl FakeMac {
         }
         let sealed =
             phone_core::seal(copy_key, now, copy.as_bytes()).map_err(|_| PhoneError::BadCopy)?;
+        let snap = mac.snap.clone();
+        // Банк «оновився» рівно за один знімок.
+        if let Some(edit) = mac.snap.edit.as_mut().filter(|e| e.bank == Bank::Busy) {
+            edit.bank = Bank::Idle;
+        }
         Ok(Fetched {
-            ledger: Arc::new(Ledger::new(mac.snap.clone(), now, false)),
+            ledger: Arc::new(Ledger::new(snap, now, false)),
             sealed,
             saved_at: now,
             total_ms: 1,
@@ -346,7 +352,7 @@ impl FakeMac {
         };
         if !matches!(
             order.change,
-            Change::Undo { .. } | Change::InvoiceDoc { .. }
+            Change::Undo { .. } | Change::InvoiceDoc { .. } | Change::BankSync {}
         ) {
             mac.before = Some(before);
         }
@@ -538,6 +544,23 @@ impl Mac {
             Change::InvoiceDoc { .. } => Ok(Receipt::default()),
             Change::SubscriptionRestore(r) => self.restore(r),
             Change::SubscriptionOff(o) => self.switch_off(o),
+            Change::SubscriptionFind(f) => self.answer_find(f),
+            Change::SubscriptionSave(d) => self.save_subscription(d),
+            Change::OpCategory(c) => self.category(c),
+            Change::OpNote(n) => self.note(n),
+            Change::OpTag(t) => self.tag(t),
+            Change::OpRefund(r) => self.refund(r),
+            Change::DebtAdd(d) => self.debt_add(d),
+            Change::DebtBack(d) => self.debt_back(d),
+            Change::CashAdd(c) => self.cash(c),
+            Change::BankSync {} => {
+                let edit = self.snap.edit.as_mut().ok_or(Refusal::Missing)?;
+                if edit.bank == Bank::Off {
+                    return Err(Refusal::Missing);
+                }
+                edit.bank = Bank::Busy;
+                Ok(Receipt::default())
+            }
             Change::Undo { .. } => {
                 let mut before = self.before.take().ok_or(Refusal::Changed)?;
                 // Скасування стосується грошей, а не розмов.
@@ -729,6 +752,448 @@ impl Mac {
             invoice: Some(i.no.clone()),
             total: Some(total),
             ccy: Some(i.ccy),
+            ..Receipt::default()
+        })
+    }
+}
+
+/// Скільки разів на місяць списує підписка.
+fn per_month(period: Every) -> f64 {
+    match period {
+        Every::Week => 52.0 / 12.0,
+        Every::TwoWeeks => 26.0 / 12.0,
+        Every::Month => 1.0,
+        Every::Quarter => 1.0 / 3.0,
+        Every::Half => 1.0 / 6.0,
+        Every::Year => 1.0 / 12.0,
+    }
+}
+
+/// Так Mac пише мітку словами.
+fn tag_text(snap: &Snapshot, tag: Tag, debt: Option<(&str, bool)>) -> String {
+    let name = snap
+        .edit
+        .iter()
+        .flat_map(|e| &e.tags)
+        .find(|t| t.key == tag)
+        .map_or("", |t| t.name.as_str());
+    let mut parts = vec![name.to_string()];
+    if let Some((who, back)) = debt {
+        parts.extend((who != NAMELESS).then(|| who.to_string()));
+        parts.extend(back.then(|| "повернуто".to_string()));
+    }
+    parts.join(" · ")
+}
+
+const NAMELESS: &str = "Без імені";
+
+/// Місця людей серед боржників: більші суми перші.
+fn rank(snap: &mut Snapshot) {
+    let mut sums: Vec<(String, f64)> = Vec::new();
+    for d in &snap.debts {
+        let who = d.who.to_lowercase();
+        match sums.iter_mut().find(|s| s.0 == who) {
+            Some(s) => s.1 += d.amount,
+            None => sums.push((who, d.amount)),
+        }
+    }
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for d in &mut snap.debts {
+        let who = d.who.to_lowercase();
+        d.person = (0u32..).zip(&sums).find(|(_, s)| s.0 == who).map(|x| x.0);
+    }
+    for d in &mut snap.debts_back {
+        d.person = None;
+    }
+}
+
+/// Нова назва категорії тепер теж відома.
+fn learn(snap: &mut Snapshot, cat: &str, sub: &str) {
+    let Some(edit) = &mut snap.edit else { return };
+    if !edit.cats.iter().any(|c| c.name == cat) {
+        edit.cats.push(EditCat {
+            name: cat.into(),
+            subs: Vec::new(),
+        });
+    }
+    if let Some(found) = edit.cats.iter_mut().find(|c| c.name == cat) {
+        if sub != cat && !found.subs.iter().any(|s| s == sub) {
+            found.subs.push(sub.into());
+        }
+    }
+}
+
+impl Mac {
+    /// Сума в гривні за курсом знімка.
+    fn uah(&self, amount: f64, ccy: &str) -> Option<f64> {
+        if ccy == "UAH" {
+            return Some(amount);
+        }
+        let rate = self.snap.rates.iter().find(|r| r.ccy == ccy)?;
+        Some(amount * rate.k)
+    }
+
+    fn op_at(&self, id: &str) -> Result<usize, Refusal> {
+        self.snap
+            .ops
+            .iter()
+            .position(|o| o.id.as_deref() == Some(id))
+            .ok_or(Refusal::Missing)
+    }
+
+    fn op_mut(&mut self, at: usize) -> Result<&mut Op, Refusal> {
+        self.snap.ops.get_mut(at).ok_or(Refusal::Missing)
+    }
+
+    fn totals(&mut self, month: f64) {
+        let s = &mut self.snap;
+        s.subs_month = s.subs_month.map(|m| m + month);
+        s.subs_year = s.subs_year.map(|y| y + month * 12.0);
+    }
+
+    fn answer_find(&mut self, f: &phone_core::FindAnswer) -> Result<Receipt, Refusal> {
+        let at = self.snap.finds.iter().position(|r| r.key == f.key);
+        // Уже не кандидат: хтось відповів раніше.
+        let at = at.ok_or(Refusal::Changed)?;
+        let mut found = self.snap.finds.remove(at);
+        found.conf = None;
+        found.mark = Some(self.mark());
+        if f.mine {
+            found.live = true;
+            self.totals(found.month.unwrap_or(0.0));
+            self.snap.subs.push(found);
+            self.snap.subs.sort_by(|a, b| a.next.cmp(&b.next));
+        } else {
+            let off = self.snap.subs_off.get_or_insert_default();
+            off.push(found);
+            off.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        Ok(Receipt::default())
+    }
+
+    fn save_subscription(&mut self, d: &phone_core::SubscriptionDraft) -> Result<Receipt, Refusal> {
+        let today = Date::at(self.snap.made_at, self.snap.utc_min);
+        if d.key.is_none() && d.next.as_deref().and_then(Date::parse) < Some(today) {
+            return Err(Refusal::Invalid("next".into()));
+        }
+        let at = match &d.key {
+            Some(key) => {
+                let at = self.snap.subs.iter().position(|r| r.key == *key);
+                let at = at.ok_or(Refusal::Changed)?;
+                if self.snap.subs.get(at).and_then(|r| r.mark.as_ref()) != d.mark.as_ref() {
+                    return Err(Refusal::Changed);
+                }
+                Some(at)
+            }
+            None => None,
+        };
+        let mut sub = match at {
+            Some(at) => self.snap.subs.remove(at),
+            None => Regular {
+                key: self.mark(),
+                mark: None,
+                name: String::new(),
+                cat: String::new(),
+                period: Every::Month,
+                amount: None,
+                orig: None,
+                month: None,
+                last: None,
+                next: None,
+                live: true,
+                note: None,
+                why: Some("додано вручну".into()),
+                conf: None,
+                ops: Vec::new(),
+                masked: Vec::new(),
+            },
+        };
+        let was = at.and(sub.month.filter(|_| sub.live)).unwrap_or(0.0);
+        if let Some(name) = &d.name {
+            sub.name.clone_from(name);
+        }
+        if let Some(price) = &d.price {
+            sub.amount = self.uah(price.amount, &price.ccy);
+            sub.orig = (price.ccy != "UAH").then(|| Orig {
+                amount: price.amount,
+                ccy: price.ccy.clone(),
+            });
+        }
+        if let Some(period) = d.period {
+            sub.period = period;
+        }
+        if d.next.is_some() {
+            sub.next.clone_from(&d.next);
+        }
+        if let Some(cat) = &d.cat {
+            sub.cat.clone_from(cat);
+        }
+        if let Some(note) = &d.note {
+            sub.note = Some(note.clone()).filter(|n| !n.is_empty());
+        }
+        sub.month = sub.amount.map(|a| a * per_month(sub.period));
+        sub.mark = Some(self.mark());
+        let now = sub.month.filter(|_| sub.live).unwrap_or(0.0);
+        self.totals(now - was);
+        self.snap.subs.push(sub);
+        self.snap.subs.sort_by(|a, b| a.next.cmp(&b.next));
+        Ok(Receipt::default())
+    }
+
+    fn category(&mut self, c: &phone_core::OpCategory) -> Result<Receipt, Refusal> {
+        let at = self.op_at(&c.op)?;
+        let needle = c.like.as_ref().map(|l| l.to_lowercase());
+        let own = self.op_mut(at)?.title.to_lowercase();
+        if needle.as_ref().is_some_and(|n| !own.contains(n)) {
+            return Err(Refusal::Invalid("like".into()));
+        }
+        let sub = c.sub.clone().unwrap_or_else(|| c.cat.clone());
+        let mut count = 0u32;
+        for (i, op) in self.snap.ops.iter_mut().enumerate() {
+            let hit = match &needle {
+                Some(n) => op.title.to_lowercase().contains(n),
+                None => i == at,
+            };
+            if hit {
+                op.cat.clone_from(&c.cat);
+                op.sub = Some(sub.clone());
+                count += 1;
+            }
+        }
+        learn(&mut self.snap, &c.cat, &sub);
+        Ok(Receipt {
+            count: Some(count),
+            ..Receipt::default()
+        })
+    }
+
+    fn note(&mut self, n: &phone_core::OpNote) -> Result<Receipt, Refusal> {
+        let at = self.op_at(&n.op)?;
+        let op = self.op_mut(at)?;
+        if n.was
+            .as_ref()
+            .is_some_and(|was| was != op.memo.as_deref().unwrap_or(""))
+        {
+            return Err(Refusal::Changed);
+        }
+        op.memo = Some(n.note.clone()).filter(|m| !m.is_empty());
+        op.memo_masked = false;
+        Ok(Receipt::default())
+    }
+
+    fn tag(&mut self, t: &phone_core::OpTag) -> Result<Receipt, Refusal> {
+        let at = self.op_at(&t.op)?;
+        let op = self.op_mut(at)?.clone();
+        if t.tag.is_some() && op.amount >= 0.0 {
+            return Err(Refusal::Invalid("tag".into()));
+        }
+        let place = u32::try_from(at).ok();
+        let mut debt = None;
+        if t.tag == Some(Tag::Debt) {
+            let key = self.mark();
+            let s = &mut self.snap;
+            let mut all = s.debts.iter_mut().chain(&mut s.debts_back);
+            let found = all.find(|d| d.op == place);
+            let who = t.who.as_ref().map(|w| {
+                if w.is_empty() {
+                    NAMELESS.to_string()
+                } else {
+                    w.clone()
+                }
+            });
+            match found {
+                Some(d) => {
+                    if let Some(who) = who {
+                        d.who = who;
+                    }
+                }
+                None => s.debts.push(Debt {
+                    who: who.unwrap_or_else(|| NAMELESS.into()),
+                    note: None,
+                    date: Some(op.date.clone()),
+                    amount: op.amount.abs(),
+                    title: Some(op.title.clone()),
+                    person: None,
+                    key: Some(key),
+                    op: place,
+                    masked: Vec::new(),
+                }),
+            }
+            let back = s.debts_back.iter().any(|d| d.op == place);
+            debt = s
+                .debts
+                .iter()
+                .chain(&s.debts_back)
+                .find(|d| d.op == place)
+                .map(|d| (d.who.clone(), back));
+        } else {
+            self.snap.debts.retain(|d| d.op != place);
+            self.snap.debts_back.retain(|d| d.op != place);
+        }
+        rank(&mut self.snap);
+        let text = t.tag.map(|tag| {
+            let debt = debt.as_ref().map(|(who, back)| (who.as_str(), *back));
+            tag_text(&self.snap, tag, debt)
+        });
+        let op = self.op_mut(at)?;
+        op.tag_key = t.tag;
+        op.tag = text;
+        Ok(Receipt::default())
+    }
+
+    fn refund(&mut self, r: &phone_core::OpRefund) -> Result<Receipt, Refusal> {
+        let at = self.op_at(&r.op)?;
+        let back = self.op_mut(at)?.clone();
+        if back.amount <= 0.0 {
+            return Err(Refusal::Invalid("op".into()));
+        }
+        let bought = match &r.of {
+            Some(of) => {
+                let found = self.op_at(of)?;
+                let op = self.op_mut(found)?.clone();
+                if op.amount >= 0.0 || op.date > back.date {
+                    return Err(Refusal::Invalid("of".into()));
+                }
+                Some(op)
+            }
+            None => None,
+        };
+        for op in &mut self.snap.ops {
+            if op.refunded_by.as_deref() == Some(r.op.as_str()) {
+                op.refunded_by = None;
+            }
+            if r.of.is_some() && op.id == r.of {
+                op.refunded_by = Some(r.op.clone());
+            }
+        }
+        let op = self.op_mut(at)?;
+        op.kind = if r.refund {
+            OpKind::Refund
+        } else {
+            OpKind::Income
+        };
+        op.refund = r.refund;
+        op.refund_of.clone_from(&r.of);
+        if let Some(bought) = bought {
+            op.cat = bought.cat;
+            op.sub = bought.sub;
+        }
+        Ok(Receipt::default())
+    }
+
+    fn debt_add(&mut self, d: &phone_core::DebtAdd) -> Result<Receipt, Refusal> {
+        let key = self.mark();
+        self.snap.debts.push(Debt {
+            who: d.who.clone(),
+            note: d.note.clone(),
+            date: Some(d.date.clone()),
+            amount: d.amount,
+            title: None,
+            person: None,
+            key: Some(key),
+            op: None,
+            masked: Vec::new(),
+        });
+        rank(&mut self.snap);
+        Ok(Receipt::default())
+    }
+
+    fn debt_back(&mut self, d: &phone_core::DebtBack) -> Result<Receipt, Refusal> {
+        let s = &mut self.snap;
+        let (from, to) = if d.back {
+            (&mut s.debts, &mut s.debts_back)
+        } else {
+            (&mut s.debts_back, &mut s.debts)
+        };
+        let key = Some(d.key.as_str());
+        if to.iter().any(|x| x.key.as_deref() == key) {
+            return Err(Refusal::Changed);
+        }
+        let at = from.iter().position(|x| x.key.as_deref() == key);
+        let debt = from.remove(at.ok_or(Refusal::Missing)?);
+        let linked = debt.op.and_then(|at| usize::try_from(at).ok());
+        let who = debt.who.clone();
+        to.push(debt);
+        rank(s);
+        if let Some(at) = linked {
+            let text = tag_text(&self.snap, Tag::Debt, Some((&who, d.back)));
+            self.op_mut(at)?.tag = Some(text);
+        }
+        Ok(Receipt::default())
+    }
+
+    fn cash(&mut self, c: &phone_core::CashAdd) -> Result<Receipt, Refusal> {
+        let now = crate::now().max(self.snap.made_at);
+        let today = Date::at(now, self.snap.utc_min);
+        if Date::parse(&c.date) > Some(today) {
+            return Err(Refusal::Invalid("date".into()));
+        }
+        let code = match c.ccy {
+            Ccy::Usd => "USD",
+            Ccy::Eur => "EUR",
+            Ccy::Uah => "UAH",
+        };
+        let uah = self
+            .uah(c.amount, code)
+            .ok_or_else(|| Refusal::Invalid("ccy".into()))?;
+        let uah = (uah * 100.0).round() / 100.0;
+        if uah == 0.0 {
+            return Err(Refusal::Invalid("amount".into()));
+        }
+        let sub = c.sub.clone().unwrap_or_else(|| c.cat.clone());
+        let op = Op {
+            date: c.date.clone(),
+            time: None,
+            kind: if c.income {
+                OpKind::Income
+            } else {
+                OpKind::Spend
+            },
+            title: c.name.clone(),
+            cat: c.cat.clone(),
+            amount: if c.income { uah } else { -uah },
+            account: "Вручну".into(),
+            hold: false,
+            orig: None,
+            id: Some(self.id('m')),
+            sub: Some(sub.clone()),
+            mcc: None,
+            comment: None,
+            counter: None,
+            note: None,
+            memo: None,
+            memo_masked: false,
+            tag: None,
+            tag_key: None,
+            cashback: None,
+            commission: None,
+            balance: None,
+            in_op: None,
+            rate: None,
+            refund_of: None,
+            refund: false,
+            refunded_by: None,
+            pair: None,
+            manual: true,
+        };
+        // Новіші перші, тож місця всіх, хто після, зсуваються на одне.
+        let s = &mut self.snap;
+        let at = s.ops.iter().position(|o| o.date <= c.date);
+        let at = at.unwrap_or(s.ops.len());
+        s.ops.insert(at, op);
+        let place = u32::try_from(at).unwrap_or(u32::MAX);
+        let off = s.subs_off.iter_mut().flatten();
+        for r in s.subs.iter_mut().chain(&mut s.finds).chain(off) {
+            for i in r.ops.iter_mut().filter(|i| **i >= place) {
+                *i += 1;
+            }
+        }
+        for d in s.debts.iter_mut().chain(&mut s.debts_back) {
+            d.op = d.op.map(|i| if i >= place { i + 1 } else { i });
+        }
+        learn(s, &c.cat, &sub);
+        Ok(Receipt {
+            uah: Some(uah),
             ..Receipt::default()
         })
     }

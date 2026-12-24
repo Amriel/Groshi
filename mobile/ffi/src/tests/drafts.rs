@@ -977,12 +977,12 @@ fn restoring_carries_what_was_seen_and_can_be_undone() {
     }
     let undo = restarted(&d).undo(l.clone()).unwrap();
     assert_eq!(undo.title, "Відновлення підписки «Журнал «Поле»»");
-    assert!(undo.subscription && undo.blocked.is_none());
+    assert!(undo.place == UndoPlace::Subscriptions && undo.blocked.is_none());
     let paid = d
         .prepare_paid(l.clone(), "2026-038".into(), true, NOW)
         .unwrap();
     answer(&d, &paid.request, done(Receipt::default()));
-    assert!(!d.undo(l).unwrap().subscription);
+    assert_eq!(d.undo(l).unwrap().place, UndoPlace::Estimates);
 }
 
 #[test]

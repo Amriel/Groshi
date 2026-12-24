@@ -17,6 +17,8 @@ pub struct Debts {
     pub people: Vec<Debtor>,
     pub back: Vec<DebtRow>,
     pub back_count: String,
+    /// Чи можна додати борг звідси.
+    pub can_add: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -31,6 +33,8 @@ pub struct Debtor {
 
 #[derive(uniffi::Record)]
 pub struct DebtRow {
+    /// Для `debt_card`; `None` — зі старим Mac.
+    pub key: Option<String>,
     pub title: String,
     pub sub: Option<String>,
     pub sum: Sum,
@@ -42,7 +46,7 @@ fn count(n: usize) -> String {
 }
 
 /// `who` — у повернутих людина стоїть у самому рядку, бо груп там немає.
-fn row(v: &View, d: &Debt, who: bool) -> DebtRow {
+pub(super) fn row(v: &View, d: &Debt, who: bool) -> DebtRow {
     let text = |s: &Option<String>| {
         s.as_deref()
             .map(str::trim)
@@ -67,6 +71,7 @@ fn row(v: &View, d: &Debt, who: bool) -> DebtRow {
     let title = parts.next().unwrap_or_else(|| "Без опису".into());
     let sub = parts.collect::<Vec<_>>().join(" · ");
     DebtRow {
+        key: d.key.clone(),
         title: capital(&title),
         sub: (!sub.is_empty()).then_some(sub),
         sum: v.money.plain(d.amount),
@@ -130,5 +135,6 @@ pub(super) fn build(l: &Ledger, now: i64) -> Debts {
         people,
         back_count: count(back.len()),
         back: back.iter().map(|d| row(&v, d, true)).collect(),
+        can_add: super::edit::rights(&l.snap).is_some(),
     }
 }

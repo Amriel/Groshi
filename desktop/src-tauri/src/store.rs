@@ -21,9 +21,10 @@ use std::sync::Mutex;
 
 /// Що може міняти телефон. Мої реквізити, код апки й решта стану з нього не
 /// міняються, навіть якщо помилиться вебвʼю.
-const PHONE_KEYS: [&str; 10] = [
+const PHONE_KEYS: [&str; 18] = [
     "projects", "invcLog", "clientsDB", "invSeq", "phoneDone", "bizCur", "projFold", "subsOn",
-    "subsOff", "subsMan",
+    "subsOff", "subsMan", "txCats", "rules", "txNotes", "txTags", "txDebts", "debtsMan",
+    "refunds", "manualTx",
 ];
 const PHONE_COPY: &str = "state-before-phone-";
 const PHONE_COPIES: usize = 7;
@@ -478,7 +479,8 @@ mod tests {
         s.state_apply(DAY, set(&[("projects", json!([2])), ("invSeq", json!(5))])).unwrap();
         assert_eq!(s.state(), json!({"pinHash": "h", "projects": [2], "invSeq": 5}));
         assert_eq!(fs::read(s.path(&copy_name(DAY))).unwrap(), before);
-        for key in ["invcLog", "clientsDB", "phoneDone", "bizCur", "projFold", "subsOn", "subsOff", "subsMan"] {
+        for key in ["invcLog", "clientsDB", "phoneDone", "bizCur", "projFold", "subsOn", "subsOff", "subsMan",
+            "txCats", "rules", "txNotes", "txTags", "txDebts", "debtsMan", "refunds", "manualTx"] {
             s.state_apply(DAY, set(&[(key, json!(1))])).unwrap();
         }
     }

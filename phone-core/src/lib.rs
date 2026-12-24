@@ -56,8 +56,8 @@ pub use change::{
     Refusal, Restore, RowDraft, Status, StatusChange, SwitchOff, Unit,
 };
 pub use edit::{
-    Bank, CashAdd, DebtAdd, DebtBack, Edit, EditCat, EditTag, FindAnswer, OpCategory, OpNote,
-    OpRefund, OpTag, Price, SubscriptionDraft, Tag, MAX_MEMO, MAX_WHO,
+    like_fits, Bank, CashAdd, DebtAdd, DebtBack, Edit, EditCat, EditTag, FindAnswer, OpCategory,
+    OpNote, OpRefund, OpTag, Price, SubscriptionDraft, Tag, MAX_MEMO, MAX_WHO,
 };
 pub use fop::{Fop, FopQuarter};
 pub use mask::mask;

@@ -110,10 +110,12 @@ const ok = async (app, change, id) => {
 };
 /* Усе, що команда може змінити, рядком — для «байт у байт». */
 const memory = app => app.page.evaluate(() => JSON.stringify([PROJ, INVCLOG, CLIENTS, INVSEQ, [...PJ_FOLD],
-  store.get('phoneDone', []), store.get('bizCur', null), SUBS_ON, [...SUBS_OFF], SUBS_MAN]));
+  store.get('phoneDone', []), store.get('bizCur', null), SUBS_ON, [...SUBS_OFF], SUBS_MAN,
+  TXCAT, RULES, TXNOTE, TXTAG, TXDEBT, DEBTM, RFN, MANUAL.map(phcBare), TX.map(t => t.id)]));
 /* Лише ключі, які команда може змінити: апка сама дописує сторонні. */
 const disk = app => app.page.evaluate(() => JSON.stringify(Object.fromEntries(
-  ['projects', 'invcLog', 'clientsDB', 'invSeq', 'phoneDone', 'bizCur', 'projFold', 'subsOn', 'subsOff', 'subsMan'].map(k => [k, window.__ph.disk[k]]))));
+  ['projects', 'invcLog', 'clientsDB', 'invSeq', 'phoneDone', 'bizCur', 'projFold', 'subsOn', 'subsOff', 'subsMan',
+    'txCats', 'rules', 'txNotes', 'txTags', 'txDebts', 'debtsMan', 'refunds', 'manualTx'].map(k => [k, window.__ph.disk[k]]))));
 async function refused(app, change, code, why) {
   await app.page.waitForTimeout(500);                  // недописане від попередньої дії
   const before = [await memory(app), await disk(app)];
@@ -743,7 +745,408 @@ try {
     await phone.page.locator('#phoneChangeRow').waitFor({state: 'hidden'});
     await finish();
   }
+
+  /* ───── 9. операції, підписки, борги, готівка й банк: команда = кнопка ───── */
+  {
+    const base = await open();
+    const ago = n => base.page.evaluate(n => dstr(dnum(todayISO()) - n), n);
+    const tx = async (id, merchant, amount, cat, days, extra = {}) => ({id, date: await ago(days),
+      time: await ago(days) + 'T10:00:00', merchant, amount, cat, sub: cat, mcc: '', dir: 'expense',
+      account: 'Test', acctype: 'black', conf: 'test', balance: 0, ...extra});
+    const LIST = await Promise.all([
+      tx('c1', 'CLOUDRUN* A1B2', 200, 'Інше', 3), tx('c2', 'CLOUDRUN* X7Y8', 210, 'Інше', 2),
+      tx('p1', 'Переказ Олі', 500, 'Перекази', 5), tx('k1', 'Кавʼярня', 90, 'Кафе', 6),
+      tx('buy', 'Навушники', 890, 'Техніка', 10), tx('late', 'Пізня покупка', 890, 'Техніка', 0),
+      tx('inc', 'Зарахування', 890, 'Дохід', 1, {dir: 'income'}),
+      tx('dup', 'Двійник', 10, 'Інше', 8), tx('dup', 'Двійник', 11, 'Інше', 9),
+      ...[130, 100, 70, 40, 10].map(n => tx('r' + n, 'Рівна', 300, 'Софт', n)),
+      ...[125, 95, 65, 35, 5].map(n => tx('s' + n, 'Друга', 70, 'Софт', n))]);
+    const state = {...seed(), subsLead: 3,
+      rules: [{cat: 'Кава', sub: 'Кава', match: 'Кавʼярня'}, {cat: 'Софт', sub: 'Софт', match: 'CLOUDRUN'},
+        {cat: 'Zzz', sub: 'Zzz', match: 'Zzz'}],
+      txCats: {c1: ['Ручна', 'Ручна']}, txNotes: {c2: 'стара'},
+      subsMan: [{key: 'man:1', merchant: 'Жива', amount: 90, ccy: 'UAH', famt: 0, period: 'month', cat: 'Софт',
+        txIds: [], note: '', last: await ago(5)}],
+      debtsMan: [{id: 'dm:1', who: 'Тарас', amount: 100, date: await ago(4), note: '', back: false}]};
+    const start = () => open(state, {tx: LIST});
+    const phone = await start(), mac = await start();
+    const today9 = await ago(0), soon = await ago(-9);
+
+    const KEYS = ['txCats', 'rules', 'txNotes', 'txTags', 'txDebts', 'debtsMan', 'refunds', 'manualTx',
+      'subsOn', 'subsOff', 'subsMan'];
+    const look = app => app.page.evaluate(() => JSON.parse(JSON.stringify({txCats: TXCAT, rules: RULES,
+      txNotes: TXNOTE, txTags: TXTAG, txDebts: TXDEBT, debtsMan: DEBTM, refunds: RFN,
+      manualTx: MANUAL.map(phcBare), subsOn: SUBS_ON, subsOff: [...SUBS_OFF].sort(), subsMan: SUBS_MAN})));
+    /* Номери доданого залежать від годинника. */
+    const plain = v => JSON.parse(JSON.stringify(v).replace(/man_[a-z0-9]+/g, 'man_X').replace(/dm:\d{5,}/g, 'dm:X')
+      .replace(/man:\d{5,}/g, 'man:X'));
+    const same = async what => assert.deepEqual(plain(await look(phone)), plain(await look(mac)), what);
+    const onDisk = async (r, what) => {
+      await phone.page.waitForTimeout(500);
+      const disk9 = await phone.page.evaluate(() => window.__ph.disk), mem = await look(phone);
+      for (const k of KEYS.filter(k => k in r.done.set)) assert.deepEqual(
+        k === 'subsOff' ? [...disk9[k]].sort() : disk9[k], mem[k], `${what}: ${k} на диску`);
+    };
+    const logLine = async (app, id) => {
+      await app.page.evaluate(() => { go2set('phone'); phcLogPaint(); });
+      return app.page.locator(`#phoneLog [data-id="${id}"]`).textContent();
+    };
+    const macUndo = async (app, id) => {
+      await app.page.evaluate(id => { go2set('phone'); phcLogPaint();
+        document.querySelector(`#phoneLog [data-id="${id}"] button`).click(); }, id);
+      await app.page.evaluate(() => INBOX_Q.then(() => null));
+      await app.page.waitForTimeout(100);
+    };
+    /* Команда → диск і памʼять → повтор номера → скасування з телефона → знову й кнопкою
+       на Mac → знову, і так і лишається. */
+    const cycle = async (change, what, line) => {
+      const was = await look(phone), ids = await phone.page.evaluate(() => TX.map(t => t.id).length);
+      const first = await ok(phone, change);
+      await onDisk(first, what);
+      const applied = await look(phone);
+      const again = await ok(phone, change, first.id);
+      assert.deepEqual([again.done.set, again.done.receipt], [{}, first.done.receipt], what + ': повтор номера');
+      assert.deepEqual(await look(phone), applied, what + ': повтор нічого не міняє');
+      if (line) assert.match(await logLine(phone, first.id), line, what + ': у «Змінах з телефона»');
+      const back = await ok(phone, {undo: {of: first.id}});
+      await onDisk(back, what + ', скасування');
+      assert.deepEqual(await look(phone), was, what + ': скасовано з телефона');
+      assert.equal(await phone.page.evaluate(() => TX.length), ids, what + ': операції ті самі');
+      const second = await ok(phone, change);
+      await macUndo(phone, second.id);
+      assert.deepEqual(await look(phone), was, what + ': скасовано кнопкою на Mac');
+      return ok(phone, change);
+    };
+    const row = (app, name) => app.page.evaluate(name => {
+      const s = phoneSubs(subsMine(), new Map(TX.map((t, i) => [t.id, i])), d => d || null);
+      return [...s.subs, ...s.finds, ...s.subs_off].find(x => x.name === name) || null;
+    }, name);
+    const subsTab = app => app.page.evaluate(() => { go('subs'); renderSubs(); });
+    const modal = async (app, fields) => {
+      await app.page.waitForFunction(() => document.activeElement?.id === 'mff0');
+      for (const [i, v] of Object.entries(fields)) await app.page.locator('#mff' + i).fill(v);
+      await app.page.locator('#modalYes').click();
+      await app.page.locator('#modal').waitFor({state: 'hidden'});
+      await app.page.waitForTimeout(150);
+    };
+    const card = async (app, id) => {
+      await app.page.evaluate(id => openTx({ids: [id]}), id);
+      if (!await app.page.locator(`[data-note="${id}"]`).count())
+        await app.page.locator(`.txrow[data-id="${id}"]`).click();
+      await app.page.locator(`[data-note="${id}"]`).waitFor();
+    };
+
+    /* ── знайдені підписки ── */
+    const yes = await row(phone, 'Рівна'), no = await row(phone, 'Друга'), alive = await row(phone, 'Жива');
+    assert.equal(yes.conf !== null && no.conf !== null, true, 'обидві — знайдені');
+    await refused(phone, {subscription_find: {key: 'f'.repeat(16), mine: true}}, 'missing');
+    await refused(phone, {subscription_find: {key: alive.key, mine: true}}, 'changed');
+    await cycle({subscription_find: {key: yes.key, mine: true}}, 'знайдена «так»', /знайдена → активна/);
+    await cycle({subscription_find: {key: no.key, mine: false}}, 'знайдена «ні»', /знайдена → вимкнена/);
+    await subsTab(mac);
+    await mac.page.locator('[data-subyes="Рівна|300"]').click();
+    await mac.page.locator('[data-subno="Друга|70"]').click();
+    await same('знайдені = «Це підписка» й «Ні»');
+    await refused(phone, {subscription_find: {key: yes.key, mine: false}}, 'changed');
+    await refused(phone, {subscription_find: {key: no.key, mine: true}}, 'changed');
+
+    /* ── нова підписка ── */
+    const draft9 = (extra = {}) => ({subscription_save: {key: null, mark: null, name: 'Хмара', price: {amount: 10, ccy: 'USD'},
+      period: 'month', next: soon, cat: 'Софт', note: null, ...extra}});
+    await refused(phone, draft9({next: await ago(1)}), 'invalid', 'next');
+    await refused(phone, draft9({price: {amount: 10, ccy: 'CHF'}}), 'invalid', 'ccy');
+    await refused(phone, draft9({name: null}), 'invalid', 'name');
+    const made = await cycle(draft9(), 'нова підписка', /— → 10,00 USD/);
+    await subsTab(mac);
+    await mac.page.evaluate(soon => { const d = document.getElementById('mName').closest('details'); if (d) d.open = true;
+      el('mName').value = 'Хмара'; el('mAmt').value = '10'; el('mCcy').value = 'USD'; el('mPer').value = 'month';
+      sdSet(el('mNext'), soon); el('mCat').value = 'Софт'; el('mAdd').click(); }, soon);
+    await same('нова підписка = форма «додати»');
+    assert.equal((await row(phone, 'Хмара')).next, soon);
+
+    /* Прибрати нову можна, лише поки її не міняли. */
+    await phone.page.evaluate(() => { SUBS_MAN.find(m => m.merchant === 'Хмара').note = 'моє'; saveSubs(); });
+    await refused(phone, {undo: {of: made.id}}, 'changed');
+    await phone.page.evaluate(() => { SUBS_MAN.find(m => m.merchant === 'Хмара').note = ''; saveSubs(); });
+
+    /* ── правка: лише надіслане ── */
+    const edit = async (name, patch) => { const r = await row(phone, name);
+      return {subscription_save: {key: r.key, mark: r.mark, name: null, price: null, period: null, next: null, cat: null,
+        note: null, ...patch}}; };
+    assert.match((await row(phone, 'Жива')).mark, /^[0-9a-f]{16}$/);
+    const lastOf = () => phone.page.evaluate(() => SUBS_MAN.find(m => m.key === 'man:1').last);
+    const last0 = await lastOf();
+    await cycle(await edit('Жива', {name: 'Жива 2'}), 'назва', /Жива → Жива 2/);
+    assert.equal(await lastOf(), last0, 'без дати й періоду останнє списання не чіпаємо');
+    const shown = (await row(phone, 'Жива 2')).next;
+    await cycle(await edit('Жива 2', {period: 'year'}), 'період', /щомісяця → /);
+    assert.equal(await lastOf(), await phone.page.evaluate(d => subLastFromNext('year', d), shown), 'період без дати — від видимої');
+    await cycle(await edit('Жива 2', {price: {amount: 5, ccy: 'EUR'}, next: soon, cat: 'Інше', note: 'сімейний'}), 'сума й дата');
+    const now2 = await row(phone, 'Жива 2');
+    assert.deepEqual([now2.orig, now2.next, now2.cat, now2.note], [{amount: 5, ccy: 'EUR'}, soon, 'Інше', 'сімейний']);
+    await subsTab(mac);
+    for (const [name, fields] of [['Жива', {0: 'Жива 2'}], ['Жива 2', {3: await mac.page.evaluate(() => perOf('year').n)}],
+      ['Жива 2', {1: '5', 2: 'EUR', 4: soon, 5: 'Інше'}]]) {
+      await mac.page.locator(`#subMine .subrow:has-text("${name}") [data-subedit]`).click();
+      await modal(mac, fields);
+    }
+    await mac.page.evaluate(() => { setSubNote('man:1', 'сімейний'); renderSubs(); });
+    const viewed = async app => { const r = await row(app, 'Жива 2'); return [r.amount, r.orig, r.period, r.next, r.cat, r.note]; };
+    assert.deepEqual(await viewed(phone), await viewed(mac), 'правка = вікно «Редагувати підписку»');
+    /* Знайдена: незмінене не застигає. */
+    await cycle(await edit('Рівна', {name: 'Рівна 2'}), 'назва знайденої');
+    assert.deepEqual(await phone.page.evaluate(() => SUBS_ON['Рівна|300']), {merchant: 'Рівна 2'});
+    const stale = await edit('Жива 2', {name: 'x'});
+    stale.subscription_save.mark = '0123456789abcdef';
+    await refused(phone, stale, 'changed');
+    await refused(phone, {subscription_save: {...stale.subscription_save, key: 'f'.repeat(16)}}, 'missing');
+    await refused(phone, await edit('Друга', {name: 'x'}), 'changed');          // вимкнена
+    await refused(phone, await edit('Жива 2', {next: await ago(1)}), 'invalid', 'next');
+    await phone.page.evaluate(() => { SUBS_OFF.delete('Друга|70'); saveSubs(); });
+    const found = await row(phone, 'Друга');
+    await refused(phone, {subscription_save: {key: found.key, mark: '0123456789abcdef', name: 'x', price: null, period: null,
+      next: null, cat: null, note: null}}, 'changed');                            // не підтверджена
+    await mac.page.evaluate(() => { SUBS_OFF.delete('Друга|70'); saveSubs(); });
+
+    /* Усе про операції рахуємо від однакового стану обох апок: підписки далі не чіпаємо. */
+    const reset = async () => { for (const app of [phone, mac]) await app.page.evaluate(() => { SUBS_MAN = SUBS_MAN.filter(m => m.key === 'man:1');
+      SUBS_ON = {}; SUBS_OFF = new Set(); saveSubs(); }); };
+    await reset();
+
+    /* ── категорія ── */
+    const catCmd = (op, cat, extra = {}) => ({op_category: {op, cat, sub: null, like: null, ...extra}});
+    await refused(phone, catCmd('nope', 'Їжа'), 'missing');
+    await refused(phone, catCmd('dup', 'Їжа'), 'changed');
+    await refused(phone, catCmd('k1', 'Їжа', {like: 'CLOUDRUN'}), 'invalid', 'like');
+    const one = await cycle(catCmd('k1', 'Їжа', {sub: 'Кава'}), 'категорія однієї', /Кава → Їжа \/ Кава/);
+    assert.equal(one.done.receipt.count, 1);
+    const recatMac = async (id, cat, like) => {
+      await mac.page.evaluate(id => { recat(id); }, id);
+      await modal(mac, {0: cat, 1: cat, 2: like});
+    };
+    await recatMac('k1', 'Їжа', '');
+    await mac.page.evaluate(() => { TXCAT.k1 = ['Їжа', 'Кава']; saveTxCats(); invalidate(); });
+    await same('категорія = вікно «Категорія операції»');
+    const all = await cycle(catCmd('c2', 'Хостинг', {like: 'CLOUDRUN'}), 'правило', /Хостинг · 2 /);
+    assert.equal(all.done.receipt.count, 2);
+    await recatMac('c2', 'Хостинг', 'CLOUDRUN');
+    await same('правило = «Застосувати до всіх»');
+    assert.deepEqual(await phone.page.evaluate(() => [RULES.map(r => r.cat), TXCAT.c1 ?? null, catOf(TX.find(t => t.id === 'c1'))]),
+      [['Хостинг', 'Кава', 'Zzz'], null, 'Хостинг']);
+    /* Позначку, поставлену вже після правила, скасування не затирає. */
+    await phone.page.evaluate(() => { TXCAT.c1 = ['Пізніша', 'Пізніша']; saveTxCats(); });
+    await ok(phone, {undo: {of: all.id}});
+    assert.deepEqual(await phone.page.evaluate(() => [RULES.map(r => r.cat), TXCAT.c1]),
+      [['Кава', 'Софт', 'Zzz'], ['Пізніша', 'Пізніша']], 'витіснене правило — на місці');
+    /* Новіше точніше правило, додане вже після, лишається попереду повернутого старого. */
+    const older = await ok(phone, catCmd('c2', 'Перше', {like: 'CLOUDRUN'}));
+    const newer = await ok(phone, catCmd('c2', 'Друге', {like: 'CLOUDRUN'}));
+    await phone.page.evaluate(() => { RULES.unshift({cat: 'Точніше', sub: 'Точніше', match: 'CLOUDRUN*'});
+      store.set('rules', RULES); invalidate(); });
+    await ok(phone, {undo: {of: newer.id}});
+    assert.deepEqual(await phone.page.evaluate(() => RULES.map(r => r.cat).slice(0, 2)), ['Точніше', 'Перше']);
+    await phone.page.evaluate(() => { RULES.shift(); store.set('rules', RULES); invalidate(); });
+    await ok(phone, {undo: {of: older.id}});
+    const rule2 = await ok(phone, catCmd('c2', 'Хостинг', {like: 'CLOUDRUN'}));
+    await phone.page.evaluate(() => { RULES[0].cat = 'Інше правило'; invalidate(); });
+    await refused(phone, {undo: {of: rule2.id}}, 'changed');
+    await phone.page.evaluate(() => { RULES[0].cat = 'Хостинг'; store.set('rules', RULES); invalidate(); });
+
+    /* ── примітка ── */
+    const noteCmd = (op, was, note) => ({op_note: {op, was, note}});
+    await refused(phone, noteCmd('nope', '', 'x'), 'missing');
+    await refused(phone, noteCmd('c2', 'не та', 'x'), 'changed');
+    await refused(phone, noteCmd('dup', '', 'x'), 'changed');
+    await cycle(noteCmd('c2', 'стара', 'два\nрядки'), 'примітка', /попередня → нова/);
+    await card(mac, 'c2');
+    await mac.page.locator('[data-note="c2"]').fill('два\nрядки');
+    await mac.page.locator('[data-note="c2"]').blur();
+    await phone.page.evaluate(() => null);
+    assert.equal(await phone.page.evaluate(() => txNote('c2')), await mac.page.evaluate(() => txNote('c2')), 'примітка = поле картки');
+    await ok(phone, noteCmd('k1', null, 'поверх схованої'));
+    assert.equal(await phone.page.evaluate(() => txNote('k1')), 'поверх схованої', '`was: null` не звіряється');
+    await ok(phone, noteCmd('k1', 'поверх схованої', ''));
+    assert.equal(await phone.page.evaluate(() => 'k1' in TXNOTE), false, 'порожня — стерти');
+
+    /* Набране в полі не затирається; нечіпане поле одразу отримує новий текст. */
+    await card(phone, 'c2');
+    const area = phone.page.locator('[data-note="c2"]');
+    await area.click();
+    await area.fill('набираю');
+    await refused(phone, noteCmd('c2', 'два\nрядки', 'з телефона'), 'changed');
+    assert.equal(await area.inputValue(), 'набираю');
+    await area.blur();
+    assert.equal(await phone.page.evaluate(() => txNote('c2')), 'набираю');
+    await area.click();
+    await ok(phone, noteCmd('c2', 'набираю', 'з телефона'));
+    assert.equal(await area.inputValue(), 'з телефона', 'поле під курсором, але не чіпане');
+    await area.blur();
+    await phone.page.waitForTimeout(300);
+    assert.equal(await phone.page.evaluate(() => txNote('c2')), 'з телефона', 'вихід із поля не повернув старе');
+    await ok(phone, noteCmd('c2', 'з телефона', 'стара'));
+    assert.equal(await area.inputValue(), 'стара');
+    await mac.page.evaluate(() => { setTxNote('c2', 'стара'); });
+
+    /* ── мітка ── */
+    const tagCmd = (op, tag, who = null) => ({op_tag: {op, tag, who}});
+    await refused(phone, tagCmd('nope', 'debt'), 'missing');
+    await refused(phone, tagCmd('inc', 'debt'), 'invalid', 'tag');
+    await refused(phone, tagCmd('k1', 'rent'), 'invalid', 'tag');
+    await cycle(tagCmd('p1', 'debt', 'Оля'), 'мітка «борг»', /без мітки → борг · Оля/);
+    await card(mac, 'p1');
+    await mac.page.locator('[data-txtag="p1"][data-k="debt"]').click();
+    await mac.page.locator('[data-dwho="p1"]').fill('Оля');
+    await mac.page.locator('[data-dwho="p1"]').press('Tab');
+    await same('мітка й «Кому» = чипи й поле картки');
+
+    /* ── «повернуто» ── */
+    const keyOf = (who) => phone.page.evaluate(async who => (await phoneData()).debts.concat((await phoneData()).debts_back)
+      .find(d => d.who === who).key, who);
+    const olya = await keyOf('Оля'), taras = await keyOf('Тарас');
+    await refused(phone, {debt_back: {key: 'f'.repeat(16), back: true}}, 'missing');
+    await refused(phone, {debt_back: {key: olya, back: false}}, 'changed');
+    await cycle({debt_back: {key: olya, back: true}}, 'борг за операцією повернуто', /винні → повернуто/);
+    await cycle({debt_back: {key: taras, back: true}}, 'ручний борг повернуто');
+    await mac.page.evaluate(() => { setDebtBack('p1', true); setDebtBack('dm:1', true); });
+    await same('«повернуто» = галочка');
+    /* Мітка зі збереженим «повернуто» переживає нове імʼя; зняли мітку — запис зник, скасування повертає обидва. */
+    await ok(phone, tagCmd('p1', 'debt', 'Ольга'));
+    assert.deepEqual(await phone.page.evaluate(() => TXDEBT.p1), {who: 'Ольга', back: true});
+    const off = await ok(phone, tagCmd('p1', 'gift'));
+    assert.equal(await phone.page.evaluate(() => TXDEBT.p1 ?? null), null);
+    await ok(phone, {undo: {of: off.id}});
+    assert.deepEqual(await phone.page.evaluate(() => [TXTAG.p1, TXDEBT.p1]), ['debt', {who: 'Ольга', back: true}]);
+    const tagged = await ok(phone, tagCmd('p1', 'family'));
+    await phone.page.evaluate(() => { setTxTag('p1', 'rent'); });
+    await refused(phone, {undo: {of: tagged.id}}, 'changed');
+    for (const app of [phone, mac]) await app.page.evaluate(() => { setTxTag('p1', ''); });
+
+    /* ── повернення ── */
+    const back = (op, refund, of = null) => ({op_refund: {op, refund, of}});
+    await refused(phone, back('nope', true), 'missing');
+    await refused(phone, back('k1', true), 'invalid', 'op');
+    await refused(phone, back('inc', true, 'nope'), 'missing');
+    await refused(phone, back('inc', true, 'late'), 'invalid', 'of');
+    await refused(phone, back('inc', true, 'inc'), 'invalid', 'of');
+    await cycle(back('inc', true, 'buy'), 'повернення покупки', /не повернення → повернення/);
+    await mac.page.evaluate(() => { markRefund('inc'); });
+    await mac.page.locator('#modal').getByText('Навушники').click();
+    await mac.page.locator('#modal').waitFor({state: 'hidden'});
+    await same('повернення = вікно «Це повернення»');
+    assert.deepEqual(await phone.page.evaluate(() => [RFN.inc, TXCAT.inc]), ['buy', ['Техніка', 'Техніка']]);
+    await cycle(back('inc', false), '«не повернення»');
+    assert.equal(await phone.page.evaluate(() => RFN.inc), 0);
+    await ok(phone, back('inc', true));
+    assert.equal(await phone.page.evaluate(() => RFN.inc), 1);
+
+    /* ── новий борг ── */
+    const debtCmd = (extra = {}) => ({debt_add: {who: 'Ірина', amount: 250.555, date: today9, note: 'готівкою', ...extra}});
+    await refused(phone, debtCmd({amount: 0.001}), 'invalid', 'amount');
+    await refused(phone, debtCmd({date: '2099-02-30'}), 'invalid', 'date');
+    const debt = await cycle(debtCmd(), 'новий борг', /— → 250,56 ₴/);
+    await mac.page.evaluate(() => { go('overview'); debtEdit(); });
+    await modal(mac, {0: 'Ірина', 1: '250.555', 2: today9, 3: 'готівкою'});
+    const debts = async app => plain((await look(app)).debtsMan.find(d => d.who === 'Ірина'));
+    assert.deepEqual(await debts(phone), await debts(mac), 'борг = «+ Борг»');
+    await phone.page.evaluate(() => { DEBTM.find(d => d.who === 'Ірина').amount = 1; saveDebtsMan(); });
+    await refused(phone, {undo: {of: debt.id}}, 'changed');
+
+    /* ── готівка ── */
+    const cash = (extra = {}) => ({cash_add: {income: false, name: 'Ринок', amount: 12.5, ccy: 'USD', date: today9,
+      cat: 'Продукти', sub: null, ...extra}});
+    await refused(phone, cash({date: await ago(-1)}), 'invalid', 'date');
+    await refused(phone, cash({amount: 0.0001, ccy: 'UAH'}), 'invalid', 'amount');
+    await phone.page.evaluate(() => { window.__fxKeep = window.FX_NOW; window.__rate = typeof RATE_NOW !== 'undefined' ? {...RATE_NOW} : null;
+      window.FX_NOW = {}; if (window.__rate) delete RATE_NOW.EUR; });
+    await refused(phone, cash({ccy: 'EUR'}), 'invalid', 'ccy');
+    await phone.page.evaluate(() => { window.FX_NOW = window.__fxKeep; if (window.__rate) Object.assign(RATE_NOW, window.__rate); });
+    const month = () => phone.page.evaluate(async () => (await phoneData()).month.exp);
+    const before = await month();
+    const paid = await cycle(cash(), 'готівка', /— → −12,50 USD/);
+    assert.equal(paid.done.receipt.uah, 500, 'гривня за курсом Mac');
+    const manual = await phone.page.evaluate(() => MANUAL[0].id);
+    assert.ok(await phone.page.evaluate(id => TX.includes(MANUAL[0]) && MANUAL[0].id === id, manual), 'той самий обʼєкт у TX і MANUAL');
+    assert.equal(await month() - before, 500, 'у підсумку місяця');
+    await phone.page.evaluate(() => openTx({q: 'Ринок'}));
+    await phone.page.locator(`.txrow[data-id="${manual}"]`).waitFor();
+    assert.equal(await phone.page.evaluate(() => Object.keys(window.__ph.disk.manualTx[0]).filter(k => k[0] === '_').length), 0, 'кеш на диск не їде');
+    await mac.page.evaluate(() => { addManualTx(); });
+    await modal(mac, {0: 'Ринок', 1: '500', 2: today9, 3: 'Продукти', 4: ''});
+    const cashRow = async app => plain((await look(app)).manualTx[0]);
+    assert.deepEqual(await cashRow(phone), await cashRow(mac), 'готівка = «Нова операція»');
+    await ok(phone, {undo: {of: paid.id}});
+    assert.equal(await month(), before, 'після скасування — ні');
+    assert.equal(await phone.page.locator(`.txrow[data-id="${manual}"]`).count(), 0, 'і з «Операцій» зникла');
+    /* Щось навішене — прибирати вже не можна. */
+    const busy = await ok(phone, cash());
+    const id = await phone.page.evaluate(() => MANUAL[0].id);
+    for (const [put, drop] of [[`TXNOTE`, `'x'`], [`TXCAT`, `['a','a']`], [`TXTAG`, `'debt'`], [`TXDEBT`, `{who:'',back:false}`],
+      [`RFN`, `1`]]) {
+      await phone.page.evaluate(`${put}[${JSON.stringify(id)}] = ${drop}`);
+      await refused(phone, {undo: {of: busy.id}}, 'changed');
+      await phone.page.evaluate(`delete ${put}[${JSON.stringify(id)}]`);
+    }
+    await phone.page.evaluate(id => { RFN.inc = id; }, id);
+    await refused(phone, {undo: {of: busy.id}}, 'changed');
+    await phone.page.evaluate(id => { RFN.inc = 1; SUBS_MAN[0].txIds = [id]; }, id);
+    await refused(phone, {undo: {of: busy.id}}, 'changed');
+    await phone.page.evaluate(id => { SUBS_MAN[0].txIds = [];
+      INVCLOG.unshift({no: 'INV-CASH', date: todayISO(), total: 1, ccy: 'UAH', paid: {date: todayISO(), auto: true, tx: id}}); }, id);
+    await refused(phone, {undo: {of: busy.id}}, 'changed');        // рахунок лишився б оплаченим нічим
+    await phone.page.evaluate(() => { INVCLOG.shift(); });
+    /* Режим скріншоту ховає суму в списку змін, а в записі вона справжня. */
+    const seen = await phone.page.evaluate(id => { const e = store.get('phoneDone', []).find(x => x.id === id);
+      scrnToggle(true); const hid = phcLine(e).text; scrnToggle(false); return [hid, phcLine(e).text]; }, busy.id);
+    assert.ok(seen[0].includes('−••,•• USD') && seen[1].includes('−12,50 USD'), String(seen));
+    await ok(phone, {undo: {of: busy.id}});
+
+    /* ── Mac править, поки йде запис: нічого не губиться ── */
+    const during = body => phone.page.evaluate(`window.__ph.during = () => { ${body} }`);
+    await during(`RULES.unshift({cat:'Mac', sub:'Mac', match:'Навуш'}); store.set('rules', RULES);
+      setTxNote('buy', 'з Mac'); setTxTag('k1', 'debt');`);
+    await ok(phone, catCmd('k1', 'Під час', {like: 'Кавʼярня'}));
+    await phone.page.waitForTimeout(600);
+    const kept = await phone.page.evaluate(() => [RULES.map(r => r.cat), TXNOTE.buy, TXTAG.k1,
+      window.__ph.disk.rules.map(r => r.cat), window.__ph.disk.txNotes.buy, window.__ph.disk.txTags.k1]);
+    assert.deepEqual(kept.slice(0, 3), kept.slice(3), 'на диску те саме, що в памʼяті');
+    assert.ok(kept[0].includes('Mac') && kept[0].includes('Під час'), 'обидва правила: ' + kept[0]);
+    assert.deepEqual(kept.slice(1, 3), ['з Mac', 'debt']);
+    await during(`const m = manualRow({date:${JSON.stringify(today9)}, name:'Руками', uah:5, income:false}); MANUAL.push(m); saveManual(); TX.push(m);`);
+    const both = await ok(phone, cash({name: 'З телефона'}));
+    assert.deepEqual(await phone.page.evaluate(() => [MANUAL.map(m => m.merchant).sort(),
+      TX.filter(t => t.manual).length]), [['З телефона', 'Руками'], 2]);
+    await ok(phone, {undo: {of: both.id}});
+    assert.deepEqual(await phone.page.evaluate(() => [MANUAL.map(m => m.merchant), TX.filter(t => t.manual).length]), [['Руками'], 1]);
+
+    /* ── банк ── */
+    await phone.page.evaluate(() => { window.__BOOT__.hasToken = false; });
+    await refused(phone, {bank_sync: {}}, 'missing');
+    await phone.page.evaluate(() => { window.__BOOT__.hasToken = true; window.__syncs = 0;
+      window.__DESK__.sync = () => { window.__syncs++;
+        return new Promise(res => { window.__syncDone = () => res({added: 0, total: 1, skipped: 0}); }); }; });
+    const bank = () => phone.page.evaluate(async () => (await phoneData()).edit.bank);
+    assert.equal(await bank(), 'idle');
+    const log = await phone.page.evaluate(() => store.get('phoneDone', []).length);
+    const sync = await ok(phone, {bank_sync: {}});
+    assert.deepEqual([sync.done.set, sync.done.receipt], [{}, {}]);
+    await phone.page.waitForFunction(() => window.__syncs === 1);
+    assert.equal(await bank(), 'busy');
+    await ok(phone, {bank_sync: {}});
+    await phone.page.waitForTimeout(300);
+    assert.equal(await phone.page.evaluate(() => window.__syncs), 1, 'уже оновлює — другого запуску немає');
+    assert.equal(await phone.page.evaluate(() => store.get('phoneDone', []).length), log, 'у список змін не пише');
+    await phone.page.evaluate(() => window.__syncDone());
+    await phone.page.waitForFunction(() => !MONO_BUSY);
+    assert.equal(await bank(), 'idle');
+    await refused(phone, {bank_sync: {}}, 'changed');              // щойно питали: банк має перепочити
+    await phone.page.evaluate(() => { PHC_BANKED -= PHC_BANK_REST; });
+    await ok(phone, {bank_sync: {}});
+    await phone.page.waitForFunction(() => window.__syncs === 2);
+    await phone.page.evaluate(() => window.__syncDone());
+    await phone.page.waitForFunction(() => !MONO_BUSY);
+    await finish();
+  }
 } finally {
   await browser.close();
 }
-console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, підписки, Налаштування — OK');
+console.log('phone_change: кошторис, стан, оплата й рахунок = кнопки; відмови без змін, повтор номера, невдалий запис і повільний state_set, скасування, документ, чужий текст, підписки, операції, борги, готівка, банк, Налаштування — OK');

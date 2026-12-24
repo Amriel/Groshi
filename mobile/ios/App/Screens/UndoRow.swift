@@ -7,16 +7,16 @@ struct UndoRow: View {
     let desk: Desk
     /// Чи питали Mac саме звідси: відповідь стоїть там, де натиснули.
     let asked: Bool
-    /// На «Підписках» чужу зміну не пропонуємо: рахунок там скасували б наосліп.
-    var subscriptions = false
+    /// На «Підписках» і в «Боргах» чужу зміну не пропонуємо: рахунок там скасували б наосліп.
+    var place: UndoPlace?
     let ask: () -> Void
 
     var body: some View {
         let answer = asked ? desk.notice : nil
-        let undo = desk.undo(ledger).flatMap { !subscriptions || $0.subscription ? $0 : nil }
+        let undo = desk.undo(ledger).flatMap { place == nil || $0.place == place ? $0 : nil }
         let why = desk.action == nil ? undo?.blocked : nil
         let off = desk.action != nil || undo == nil || why != nil
-        let flying = desk.action == .undo && (asked || !subscriptions)
+        let flying = desk.action == .undo && (asked || place == nil)
         // І поки летить: блок у самому низу, без нього список підстрибнув би на його висоту.
         if undo != nil || answer != nil || flying {
             VStack(spacing: 8) {

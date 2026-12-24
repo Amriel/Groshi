@@ -108,7 +108,7 @@ struct OpenScreen: View {
         case .ops: OpsScreen(model: model, ledger: ledger, periods: periods, tab: tab)
         case .pays: PaysScreen(model: model, ledger: ledger, periods: periods, tab: tab)
         case .port: PortScreen(model: model, ledger: ledger, periods: periods)
-        case .bills: BillsScreen(model: model, ledger: ledger, periods: periods)
+        case .bills: BillsScreen(model: model, ledger: ledger, periods: periods, tab: tab)
         case .advisor: AdvisorScreen(model: model, ledger: ledger)
         }
     }

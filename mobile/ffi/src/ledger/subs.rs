@@ -3,6 +3,7 @@
 use phone_core::{Every, Op, Regular};
 
 use super::card::{money_row, row, CardRow};
+use super::edit::rights;
 use super::pays::due;
 use super::{Ledger, View};
 use crate::draft::outbox::ENABLE;
@@ -25,6 +26,8 @@ pub struct Regulars {
     pub off: Vec<RegularRow>,
     /// «3 підписки».
     pub off_count: String,
+    /// Чи можна додати нову.
+    pub can_add: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -58,6 +61,10 @@ pub struct RegularCard {
     pub restore: Option<Restoring>,
     /// Чи можна вимкнути: своя, Mac це вміє й зміни дозволено.
     pub can_off: bool,
+    /// Знайдену можна прийняти чи відхилити звідси.
+    pub can_answer: bool,
+    /// Свою, не вимкнену, можна правити.
+    pub can_edit: bool,
 }
 
 /// Як повернути вимкнену чи зупинену.
@@ -78,7 +85,7 @@ enum Kind {
     Off,
 }
 
-fn every(period: Every) -> &'static str {
+pub(crate) fn every(period: Every) -> &'static str {
     match period {
         Every::Week => "щотижня",
         Every::TwoWeeks => "раз на 2 тижні",
@@ -170,6 +177,7 @@ pub(super) fn build(l: &Ledger, now: i64) -> Regulars {
         finds: s.finds.iter().map(|r| line(&v, r, Kind::Find)).collect(),
         off: off.iter().map(|r| line(&v, r, Kind::Off)).collect(),
         off_count: count(off.len(), "підписка", "підписки", "підписок"),
+        can_add: rights(s).is_some(),
     }
 }
 
@@ -273,5 +281,7 @@ pub(super) fn card(l: &Ledger, now: i64, key: &str) -> Option<RegularCard> {
         by_name,
         restore: restoring(l, &v, r, kind),
         can_off: kind == Kind::Own && l.snap.can_change && l.snap.can_sub_off,
+        can_answer: kind == Kind::Find && rights(&l.snap).is_some(),
+        can_edit: kind == Kind::Own && r.mark.is_some() && rights(&l.snap).is_some(),
     })
 }

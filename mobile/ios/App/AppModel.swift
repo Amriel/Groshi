@@ -26,6 +26,9 @@ private let sharingIdleLimit: Duration = .seconds(180)
 /// «Порадник» пише відповідь хвилинами, тож екран там не гасне. Натомість стільки без дотиків —
 /// і апка замикається сама: покинутий телефон інакше лишався б відкритим.
 private let readingIdleLimit: Duration = .seconds(180)
+/// Десять хвилин: стільки Mac обходить і десяток рахунків.
+private let bankPause: Duration = .seconds(30)
+private let bankTries = 20
 private let themeKey = "theme"
 private let hideKey = "hideAtLaunch"
 private let currencyKey = "currency"
@@ -91,6 +94,7 @@ final class AppModel {
     private(set) var wiping: Task<Void, Never>?
     private(set) var idleTimer: Task<Void, Never>?
     @ObservationIgnored private(set) var readingTimer: Task<Void, Never>?
+    @ObservationIgnored private(set) var bankTask: Task<Void, Never>?
 
     @ObservationIgnored private let vault: any Vault
     @ObservationIgnored private let shelf: any Shelf
@@ -325,6 +329,35 @@ final class AppModel {
         if gen == generation { busy = false }
     }
 
+    /// Просить Mac піти в банк. Той ходить по рахунку на хвилину, тож апка потім сама
+    /// перепитує, доки він не впорається: інакше про кінець дізналися б лише потягнувши екран.
+    func askBank() {
+        guard let desk, let ledger else { return }
+        Task {
+            guard await desk.send(.bank, { try $0.prepareBank(ledger: ledger) })?.kind == .done else { return }
+            followBank()
+        }
+    }
+
+    private func followBank() {
+        bankTask?.cancel()
+        let gen = generation
+        let sleep = clock.sleep
+        bankTask = Task { [weak self] in
+            for _ in 0..<bankTries {
+                try? await sleep(bankPause)
+                guard !Task.isCancelled, let self, gen == self.generation else { return }
+                await self.refresh()
+                guard gen == self.generation else { return }
+                guard self.ledger?.bank()?.busy == true else {
+                    // «Mac почав оновлювати» вже неправда.
+                    if self.desk?.last == .bank { self.desk?.dismissNotice() }
+                    return
+                }
+            }
+        }
+    }
+
     // MARK: - Чернетки
 
     private func openDrafts(_ phone: any PhoneProtocol, _ gen: Int) async {
@@ -501,6 +534,7 @@ final class AppModel {
         reading = false
         talk?.close()
         talk = nil
+        bankTask?.cancel()
         // До ключів: незаписане ще має куди лягти.
         desk?.close()
         desk = nil
