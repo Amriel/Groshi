@@ -554,7 +554,7 @@ try {
     await finish();
   }
 
-  /* ───── 7. підписки: «Відновити» з телефона = та сама кнопка ───── */
+  /* ───── 7. підписки: «Відновити» й «Вимкнути» з телефона = ті самі кнопки ───── */
   {
     const base = await open();
     const ago = n => base.page.evaluate(n => dstr(dnum(todayISO()) - n), n);
@@ -655,6 +655,39 @@ try {
     assert.deepEqual(mixed, [['', 'моє'], ['Забута|250', 'Нова|1', 'Рівна|300']]);
     await phone.page.waitForTimeout(500);
     assert.deepEqual(await phone.page.evaluate(() => [...window.__ph.disk.subsOff].sort()), mixed[1], 'і на диску');
+
+    /* «Вимкнути»: активну, зупинену й додану вручну — те саме, що ✕ на Mac. */
+    const off = (row, live = row.live) => ({subscription_off: {key: row.key, live}});
+    const away = await start(), desk = await start(), gone = {};
+    assert.equal((await list(away)).can_sub_off, true, 'телефон знає, що Mac це вміє');
+    await refused(away, off({key: 'f'.repeat(16), live: true}), 'missing');
+    await refused(away, off(await keys(away, 'Рівна')), 'changed');
+    await refused(away, off(await keys(away, 'Жива'), false), 'changed');
+    await refused(away, off(await keys(away, 'Давня'), true), 'changed');
+    for (const app of [away, desk]) await ok(app, back(await keys(app, 'Рівна')));
+    for (const name of ['Рівна', 'Жива', 'Давня']) {
+      const row = await keys(away, name), was = await subs(away), sum = (await list(away)).subs_month;
+      gone[name] = {was, ...await ok(away, off(row))};
+      await click(desk, `#subMine .subrow:has-text("${name}") [data-subdel]`);
+      assert.equal(await subs(away), await subs(desk), `${name}: телефон і кнопка вимикають однаково`);
+      const now = await keys(away, name);
+      assert.deepEqual([now.kind, now.key, now.live], ['off', row.key, row.live], name + ': серед вимкнених');
+      const less = sum - (await list(away)).subs_month;
+      assert.ok(Math.abs(less - (row.live ? row.month : 0)) < 0.01, name + ': сума місяця меншає лише на активну');
+      await refused(away, off(row), 'changed');
+    }
+    await away.page.evaluate(() => go2set('phone'));
+    const said = await away.page.locator(`#phoneLog [data-id="${gone['Жива'].id}"]`).innerText();
+    assert.match(said, /Жива/); assert.match(said, /активна → вимкнена/);
+    for (const name of ['Давня', 'Жива', 'Рівна']) {
+      await ok(away, {undo: {of: gone[name].id}});
+      assert.deepEqual(JSON.parse(await subs(away)), JSON.parse(gone[name].was), name + ': знову серед своїх');
+    }
+    /* Знайдена, але не підтверджена: «Ні» каже лише Mac. */
+    await away.page.evaluate(() => { SUBS_OFF.delete('Забута|250'); delete SUBS_ON['Рівна|300']; SUBS_OFF.delete('Рівна|300'); saveSubs(); });
+    const found = await keys(away, 'Рівна');
+    assert.equal(found.kind, 'find');
+    await refused(away, off(found), 'changed');
     await finish();
   }
 

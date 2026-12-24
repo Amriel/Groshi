@@ -10842,7 +10842,7 @@ function phoneSubs(mine, place, date){
   const sum = subsTotals(mine);
   return { subs: mine.slice(0, 500).map(s => one(s, false)),
     finds: subsCandidates().slice(0, 500).map(s => one(s, true)),
-    subs_off: subsOffList().slice(0, 500).map(s => one(s, false)),
+    subs_off: subsOffList().slice(0, 500).map(s => one(s, false)), can_sub_off: true,
     subs_month: num(sum.month), subs_year: num(sum.year) };
 }
 

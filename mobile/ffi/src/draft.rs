@@ -13,7 +13,9 @@ pub(crate) mod view;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use phone_core::{Change, PaidChange, Project, Restore, Secret, Snapshot, Status, StatusChange};
+use phone_core::{
+    Change, PaidChange, Project, Restore, Secret, Snapshot, Status, StatusChange, SwitchOff,
+};
 
 use crate::invoice::SavedForm;
 use crate::ledger::Ledger;
@@ -195,7 +197,7 @@ pub struct UndoView {
     pub title: String,
     /// Що станеться на Mac.
     pub text: String,
-    /// Скасується відновлення підписки: кнопка потрібна й на її екрані.
+    /// Скасується зміна підписки: кнопка потрібна й на її екрані.
     pub subscription: bool,
     /// Чому зараз не можна.
     pub blocked: Option<String>,
@@ -803,7 +805,35 @@ impl Drafts {
             off,
             next,
         });
-        self.checked(Slot::Restore(key), change)
+        self.checked(Slot::Regular(key), change)
+    }
+
+    /// Вимкнути свою підписку, активну чи зупинену.
+    pub fn prepare_switch_off(
+        &self,
+        ledger: Arc<Ledger>,
+        key: String,
+    ) -> Result<Outgoing, DraftError> {
+        let snap = &ledger.snap;
+        if !snap.can_change {
+            return Err(no_rights());
+        }
+        if !snap.can_sub_off {
+            return Err(refused("Спершу оновіть програму на Mac"));
+        }
+        let Some(sub) = snap.subs.iter().find(|r| r.key == key) else {
+            let off = subscription(snap, &key).is_some();
+            return Err(refused(if off {
+                "Ця підписка вже вимкнена"
+            } else {
+                "Такої підписки вже немає"
+            }));
+        };
+        let change = Change::SubscriptionOff(SwitchOff {
+            key: key.clone(),
+            live: sub.live,
+        });
+        self.checked(Slot::Regular(key), change)
     }
 
     /// Попросити файл уже виставленого рахунку. Нічого не міняє, тож не

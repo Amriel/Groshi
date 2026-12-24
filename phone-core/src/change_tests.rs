@@ -12,8 +12,8 @@ use crate::testkit::*;
 use crate::{
     open, open_drafts, read_frame, seal, seal_drafts, Ccy, Change, Device, Error, Format, Host, Id,
     InvoiceDraft, Order, Outcome, PaidChange, Prices, ProjectDraft, Receipt, Refusal, Restore,
-    RowDraft, Secret, Served, SnapshotFor, Status, StatusChange, TcpConn, Unit, MAX_CHANGE,
-    MAX_DOC, MAX_PROJECT, MAX_SNAPSHOT,
+    RowDraft, Secret, Served, SnapshotFor, Status, StatusChange, SwitchOff, TcpConn, Unit,
+    MAX_CHANGE, MAX_DOC, MAX_PROJECT, MAX_SNAPSHOT,
 };
 
 const ORDER: Id = [3; 16];
@@ -112,6 +112,10 @@ fn all_changes() -> Vec<Change> {
             no: "INV-001".into(),
         },
         Change::SubscriptionRestore(restore()),
+        Change::SubscriptionOff(SwitchOff {
+            key: MARK.into(),
+            live: true,
+        }),
         Change::Undo {
             of: "ab".repeat(16),
         },
@@ -733,6 +737,7 @@ fn json_names() {
             "invoice_paid",
             "invoice_doc",
             "subscription_restore",
+            "subscription_off",
             "undo"
         ]
     );
@@ -1056,7 +1061,7 @@ fn status_and_paid_rules() {
 }
 
 #[test]
-fn restore_rules() {
+fn subscription_rules() {
     let back = |edit: fn(&mut Restore)| {
         let mut r = restore();
         edit(&mut r);
@@ -1077,6 +1082,16 @@ fn restore_rules() {
         let mut r = restore();
         r.key = bad.into();
         assert_eq!(verdict(Change::SubscriptionRestore(r)), some("key"));
+        let off = |live| {
+            Change::SubscriptionOff(SwitchOff {
+                key: bad.into(),
+                live,
+            })
+        };
+        assert_eq!(
+            (verdict(off(true)), verdict(off(false))),
+            (some("key"), some("key"))
+        );
     }
 }
 

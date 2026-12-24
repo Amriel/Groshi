@@ -6,7 +6,8 @@ import Observation
 @MainActor @Observable
 final class Desk {
     enum Action: Equatable {
-        case save(String), status, invoice, paid(String), file(String), restore(String), undo, retry(String)
+        case save(String), status, invoice, paid(String), file(String), restore(String), switchOff(String), undo,
+             retry(String)
     }
 
     struct Notice: Equatable {
@@ -33,6 +34,8 @@ final class Desk {
     /// Росте з кожною зміною чернеток: `Drafts` живе в Rust, і SwiftUI сам її не помітив би.
     private(set) var version = 0
     private(set) var action: Action?
+    /// Остання відправлена: на картці з двома діями `notice` сам не каже, котрої він стосується.
+    private(set) var last: Action?
     private(set) var notice: Notice?
     /// Mac уже записав, а новий знімок ще їде: показуємо те, що було на екрані. Інакше
     /// на секунду зʼявилася б стара ціна.
@@ -194,7 +197,7 @@ final class Desk {
     @discardableResult
     func send(_ next: Action, shown: EstimateView? = nil, _ prepare: (Drafts) throws -> Outgoing) async -> Sent? {
         guard !closed, action == nil else { return nil }
-        action = next
+        (action, last) = (next, next)
         defer { action = nil }
         notice = nil
         let out: Outgoing

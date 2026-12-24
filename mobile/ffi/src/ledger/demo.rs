@@ -91,7 +91,7 @@ fn solo(s: &mut Snapshot) {
     s.calendar = None;
     s.subs.clear();
     s.finds.clear();
-    s.subs_off = None;
+    (s.subs_off, s.can_sub_off) = (None, false);
     (s.subs_month, s.subs_year) = (None, None);
     s.invest = None;
     for p in &mut s.positions {

@@ -225,6 +225,38 @@ fn every_demo_scenario_can_be_walked() {
     assert_eq!(phone.send(d, undo.request).kind, SentKind::Done);
     assert_eq!(phone.fetch().unwrap().ledger.regulars(NOW).off.len(), 1);
 
+    // І навпаки: активну й зупинену вимкнути, останню скасувати.
+    let phone = demo_phone("ok".into()).unwrap();
+    let d = phone.drafts(Vec::new()).unwrap();
+    let before = phone.fetch().unwrap().ledger.regulars(NOW);
+    let (on, stopped) = (
+        before.active.first().unwrap(),
+        before.stopped.first().unwrap(),
+    );
+    for row in [on, stopped] {
+        let l = phone.fetch().unwrap().ledger;
+        assert!(l.regular_card(NOW, row.key.clone()).unwrap().can_off);
+        let out = d.prepare_switch_off(l, row.key.clone()).unwrap();
+        let sent = phone.send(d.clone(), out.request);
+        assert_eq!(sent.message.text, "Підписку вимкнено");
+    }
+    let l = phone.fetch().unwrap().ledger;
+    let after = l.regulars(NOW);
+    assert_eq!(after.off.len(), before.off.len() + 2);
+    assert_ne!(after.month.text, before.month.text);
+    let card = l.regular_card(NOW, on.key.clone()).unwrap();
+    assert!(
+        !card.can_off && !card.restore.unwrap().asks,
+        "списання свіжі"
+    );
+    let undo = d.prepare_undo(l).unwrap();
+    assert_eq!(phone.send(d, undo.request).kind, SentKind::Done);
+    let back = phone.fetch().unwrap().ledger.regulars(NOW);
+    assert_eq!(
+        (back.off.len(), back.stopped.len()),
+        (before.off.len() + 1, before.stopped.len())
+    );
+
     let l = demo_phone("locked".into()).unwrap().fetch().unwrap().ledger;
     assert!(!l.projects(ProjectFilter::All, None).can_change);
 }

@@ -533,6 +533,28 @@ impl Live {
             "вимкнена знову лише остання",
             off.len() == 1 && off.iter().all(|r| r.key == last.key),
         )?;
+
+        let own = self.ledger()?.regulars(now()).active;
+        let one = own.first().ok_or("немає активних")?;
+        let l = self.ledger()?;
+        let card = l.regular_card(now(), one.key.clone());
+        check("вимкнути можна", card.is_some_and(|c| c.can_off))?;
+        println!("  «{}»", one.title);
+        let out = self
+            .drafts
+            .prepare_switch_off(l, one.key.clone())
+            .map_err(e)?;
+        check("вимкнено", self.send(&out)?.kind == SentKind::Done)?;
+        check("повтор безпечний", self.send(&out)?.kind == SentKind::Done)?;
+        let l = self.ledger()?;
+        let r = l.regulars(now());
+        check(
+            "тепер серед вимкнених",
+            r.off.iter().any(|x| x.key == one.key) && !r.active.iter().any(|x| x.key == one.key),
+        )?;
+        self.done("вимкнення скасовано", self.drafts.prepare_undo(l))?;
+        let on = self.ledger()?.regulars(now()).active;
+        check("знову активна", on.iter().any(|r| r.key == one.key))?;
         println!("усе збіглося");
         Ok(())
     }

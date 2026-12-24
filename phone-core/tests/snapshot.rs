@@ -104,7 +104,7 @@ fn empty_app() {
         "cats": [], "months": [], "ops": [], "pays": [], "positions": [], "invoices": [], "debts": [],
         "mccs": [], "accounts": [], "forecast": null, "detail_from": null,
         "projects": [], "templates": [], "clients": [], "profiles": [], "work_types": [],
-        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_off": [], "subs_month": null,
+        "next_invoice": null, "calendar": null, "subs": [], "finds": [], "subs_off": [], "can_sub_off": true, "subs_month": null,
         "subs_year": null, "invest": null, "debts_back": [], "fop": null, "advisor": null
     });
     let got = prep(&v).unwrap();
@@ -855,6 +855,7 @@ fn copy_made_before_subscriptions_still_opens() {
         "subs",
         "finds",
         "subs_off",
+        "can_sub_off",
         "subs_month",
         "subs_year",
     ] {
@@ -863,7 +864,7 @@ fn copy_made_before_subscriptions_still_opens() {
     let got = read(v.to_string().as_bytes()).unwrap();
     assert!(got.calendar.is_none() && got.subs.is_empty() && got.finds.is_empty());
     // Саме `None`, а не порожній список: старий Mac команди «відновити» не знає.
-    assert!(got.subs_off.is_none());
+    assert!(got.subs_off.is_none() && !got.can_sub_off);
     assert_eq!((got.subs_month, got.subs_year), (None, None));
     assert!(bad(&v).contains("calendar"));
 }

@@ -129,6 +129,9 @@ pub struct Snapshot {
     /// Вимкнені на Mac. `None` — старий Mac: повертати підписки звідси він не вміє.
     #[serde(default)]
     pub subs_off: Option<Vec<Regular>>,
+    /// Чи вміє Mac вимкнути підписку на прохання телефона. `false` — старий Mac.
+    #[serde(default)]
+    pub can_sub_off: bool,
     /// Разом за активними. `None` — копія без підписок.
     #[serde(default)]
     pub subs_month: Option<f64>,

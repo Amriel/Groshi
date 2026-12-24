@@ -147,6 +147,7 @@
   ],
   "subs_month": 20535.5,
   "subs_year": 246426,
+  "can_sub_off": true,
   "subs": [
     {"key": "a1c4e907a1c4e907", "name": "Інтернет вдома", "cat": "Житло", "period": "month", "amount": 350, "orig": null, "month": 350, "last": "2026-11-23", "next": "2026-12-23", "live": true, "note": null, "why": "додано вручну", "conf": null, "ops": []},
     {"key": "b27d0f35b27d0f35", "name": "Спортзал", "cat": "Здоровʼя", "period": "month", "amount": 900, "orig": null, "month": 900, "last": "2026-11-30", "next": "2026-12-30", "live": true, "note": "абонемент до травня", "why": "додано вручну", "conf": null, "ops": []},

@@ -258,6 +258,7 @@ try {
     assert.deepEqual(s.subs_off.map(x => [x.name, x.amount, x.live, x.note, x.ops.length]),
       [['Кіно вдома', 199, true, null, 0], ['Старий хостинг', 415, false, 'поки без сайту', 3]]);
     assert.ok(!s.subs_off.some(x => sub(x.name) || pay(x.name)));
+    assert.equal(s.can_sub_off, true);
     assert.ok([...s.subs, ...s.finds, ...s.subs_off].every(x => /^[0-9a-f]{16}$/.test(x.key)));
     for (const f of s.finds)
       assert.ok(f.ops.length && f.ops.every(i => s.ops[i].title === f.name), f.name + ': операції саме цього мерчанта');

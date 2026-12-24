@@ -804,6 +804,7 @@ pub(crate) fn mask_snapshot(snapshot: &mut Snapshot) {
         subs,
         finds,
         subs_off,
+        can_sub_off: _,
         subs_month: _,
         subs_year: _,
         invest,

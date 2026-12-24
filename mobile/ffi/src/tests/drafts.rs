@@ -873,6 +873,52 @@ const HOSTING: &str = "4c7e91054c7e9105";
 const JOURNAL: &str = "c93e5a18c93e5a18";
 
 #[test]
+fn switching_off_carries_what_was_seen() {
+    const MUSIC: &str = "d40b6c72d40b6c72";
+    let (d, l) = (drafts(), ledger(snap()));
+    let off = |d: &Drafts, l: &Arc<Ledger>, key: &str| d.prepare_switch_off(l.clone(), key.into());
+    let sent = |out: Outgoing| match &out.request.order.change {
+        Change::SubscriptionOff(o) => (o.key.clone(), o.live),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(sent(off(&d, &l, MUSIC).unwrap()), (MUSIC.into(), true));
+    assert_eq!(sent(off(&d, &l, JOURNAL).unwrap()), (JOURNAL.into(), false));
+
+    let why = |l: &Arc<Ledger>, key: &str| match off(&drafts(), l, key).err() {
+        Some(DraftError::Refused { why }) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why(&l, CINEMA).contains("вже вимкнена"));
+    assert!(why(&l, "ffffffffffffffff").contains("немає"));
+    // Знайдену «Ні» каже лише Mac.
+    let find = l.snap.finds.first().unwrap().key.clone();
+    assert!(why(&l, &find).contains("немає"));
+    let mut s = snap();
+    s.can_sub_off = false;
+    assert!(why(&ledger(s), MUSIC).contains("оновіть"));
+    let mut s = snap();
+    s.can_change = false;
+    assert!(why(&ledger(s), MUSIC).contains("вимкнені"));
+
+    // Доля «вимкнути» невідома й після перезапуску: зворотна зміна спершу питає про неї.
+    let d = restarted(&d);
+    let rows = d.unconfirmed(l.clone());
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    let music = l.snap.subs.iter().find(|r| r.key == MUSIC).unwrap();
+    let first = format!("Вимкнення підписки «{}»", music.name);
+    assert_eq!(
+        titles,
+        [first.as_str(), "Вимкнення підписки «Журнал «Поле»»"]
+    );
+    let next = Some("2026-12-22".to_string());
+    let out = d
+        .prepare_restore(l.clone(), JOURNAL.into(), next, NOW)
+        .unwrap();
+    assert!(out.repeats_earlier);
+    assert_eq!(sent(out), (JOURNAL.into(), false));
+}
+
+#[test]
 fn restoring_carries_what_was_seen_and_can_be_undone() {
     let (d, l) = (drafts(), ledger(snap()));
     let back = |l: &Arc<Ledger>, key: &str, next: Option<&str>| {
@@ -918,9 +964,9 @@ fn restoring_carries_what_was_seen_and_can_be_undone() {
     assert_eq!(
         titles,
         [
-            "Підписка «Кіно вдома»",
-            "Підписка «Старий хостинг»",
-            "Підписка «Журнал «Поле»»"
+            "Відновлення підписки «Кіно вдома»",
+            "Відновлення підписки «Старий хостинг»",
+            "Відновлення підписки «Журнал «Поле»»"
         ]
     );
     for row in &rows {
@@ -930,7 +976,7 @@ fn restoring_carries_what_was_seen_and_can_be_undone() {
         assert!(told.refresh);
     }
     let undo = restarted(&d).undo(l.clone()).unwrap();
-    assert_eq!(undo.title, "Підписка «Журнал «Поле»»");
+    assert_eq!(undo.title, "Відновлення підписки «Журнал «Поле»»");
     assert!(undo.subscription && undo.blocked.is_none());
     let paid = d
         .prepare_paid(l.clone(), "2026-038".into(), true, NOW)

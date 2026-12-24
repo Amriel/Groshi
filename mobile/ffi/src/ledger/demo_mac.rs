@@ -537,6 +537,7 @@ impl Mac {
             }
             Change::InvoiceDoc { .. } => Ok(Receipt::default()),
             Change::SubscriptionRestore(r) => self.restore(r),
+            Change::SubscriptionOff(o) => self.switch_off(o),
             Change::Undo { .. } => {
                 let mut before = self.before.take().ok_or(Refusal::Changed)?;
                 // Скасування стосується грошей, а не розмов.
@@ -545,6 +546,24 @@ impl Mac {
                 Ok(Receipt::default())
             }
         }
+    }
+
+    fn switch_off(&mut self, o: &phone_core::SwitchOff) -> Result<Receipt, Refusal> {
+        let s = &mut self.snap;
+        let at = s.subs.iter().position(|x| x.key == o.key);
+        let at = at.ok_or(Refusal::Missing)?;
+        let sub = s.subs.remove(at);
+        if sub.live != o.live {
+            s.subs.insert(at, sub);
+            return Err(Refusal::Changed);
+        }
+        let month = sub.month.filter(|_| sub.live).unwrap_or(0.0);
+        s.subs_month = s.subs_month.map(|m| m - month);
+        s.subs_year = s.subs_year.map(|y| y - month * 12.0);
+        let off = s.subs_off.get_or_insert_default();
+        off.push(sub);
+        off.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Receipt::default())
     }
 
     fn restore(&mut self, r: &phone_core::Restore) -> Result<Receipt, Refusal> {

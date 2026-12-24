@@ -164,19 +164,20 @@ private struct RegularSheet: View {
         }
     }
 
+    /// «Вимкнути» стоїть там само, де «Відновити»: після відповіді Mac картка міняє одну на
+    /// другу, а решта кнопок не зсувається.
     private func actions(_ card: RegularCard) -> some View {
         let desk = model.desk
-        let flying = desk?.action == .restore(key)
-        // Mac уже записав, а новий знімок ще їде (чи не доїхав): удруге відновлювати нема чого.
-        let done = desk?.notice?.good == true
+        let done = desk?.notice?.good == true ? desk?.last : nil
+        // Mac уже записав, а новий знімок ще їде (чи не доїхав): удруге просити нема чого.
+        let restored = done == .restore(key) && card.restore != nil
+        let gone = done == .switchOff(key) && card.canOff
+        let still = restored || gone || desk?.action != nil
         return VStack(spacing: 10) {
             // Над кнопкою: під нижньою на малому екрані відповідь Mac лежала б за краєм шторки.
-            // Звичайній картці він нічого не відповідає, тож порожнього місця в ній немає.
-            if let desk, card.restore.map({ $0.why == nil }) ?? (flying || desk.notice != nil) {
-                NoticeLine(text: desk.notice?.text, good: done, rest: card.restore.map {
-                    let text = $0.asks ? "Спершу треба вказати дату наступного списання" : "Повернеться до активних підписок"
-                    return Phrase(text: text, hidden: text)
-                })
+            // Знайденій і картці без дозволу він нічого не відповідає, тож місця в них немає.
+            if let desk, card.canOff || card.restore.map({ $0.why == nil }) ?? (desk.notice != nil) {
+                NoticeLine(text: desk.notice?.text, good: done != nil, rest: hint(card))
             }
             if let back = card.restore {
                 if let why = back.why {
@@ -185,12 +186,20 @@ private struct RegularSheet: View {
                     note("Чернетки не відкрилися: відновити звідси не можна")
                 } else {
                     Button { back.asks ? pick(back.next) : restore(nil) } label: {
-                        Text(verbatim: done ? "Відновлено" : flying ? "Відновлюю…" : "Відновити")
+                        Text(verbatim: restored ? "Відновлено" : desk?.action == .restore(key) ? "Відновлюю…" : "Відновити")
                     }
                     .buttonStyle(Main())
-                    .disabled(done || desk?.action != nil)
+                    .disabled(still)
                     .allowsHitTesting(seen)
                 }
+            }
+            if card.canOff, desk != nil {
+                Button { switchOff(card) } label: {
+                    Text(verbatim: gone ? "Вимкнено" : desk?.action == .switchOff(key) ? "Вимикаю…" : "Вимкнути")
+                }
+                .buttonStyle(Quiet())
+                .disabled(still)
+                .allowsHitTesting(seen)
             }
             if let ops = card.ops {
                 Button { show(card) } label: { Text(verbatim: ops) }.buttonStyle(Quiet())
@@ -198,6 +207,15 @@ private struct RegularSheet: View {
             Button { model.closeSheet() } label: { Text(verbatim: "Готово") }.buttonStyle(Quiet())
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private func hint(_ card: RegularCard) -> Phrase {
+        let text = switch card.restore {
+        case .some(let back) where back.asks: "Спершу треба вказати дату наступного списання"
+        case .some: "Повернеться до активних підписок"
+        case nil: "Перейде у «Вимкнені», звідти її можна повернути"
+        }
+        return Phrase(text: text, hidden: text)
     }
 
     private func note(_ text: String) -> some View {
@@ -226,6 +244,20 @@ private struct RegularSheet: View {
         model.presentDay("Коли наступне списання?", ledger: ledger, iso: next, coming: true, back: back) { day in
             back()
             restore(day)
+        }
+    }
+
+    private func switchOff(_ card: RegularCard) {
+        guard let ledger = model.ledger else { return }
+        let back = { @MainActor in model.presentRegular(key, in: ledger, periods: periods, tab: $tab) }
+        // Без цих слів «вимкнути» читається як «скасувати в сервісі», а гроші знімали б далі.
+        let text = card.restore == nil
+            ? "Апка перестане її рахувати. Сервіс зніматиме гроші й далі, доки ви не скасуєте підписку в ньому."
+            : "Вона перейде із зупинених у «Вимкнені». Повернути її можна будь-коли."
+        model.ask("Вимкнути «\(card.title)»?", text, yes: "Вимкнути", no: "Лишити", danger: true, back: back) {
+            back()
+            guard let desk = model.desk, let ledger = model.ledger else { return }
+            Task { await desk.send(.switchOff(key)) { try $0.prepareSwitchOff(ledger: ledger, key: key) } }
         }
     }
 

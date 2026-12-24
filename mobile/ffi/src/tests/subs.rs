@@ -230,8 +230,19 @@ fn switched_off_ones_are_listed_and_say_how_to_return() {
         assert!(card(&l, now, name).restore.is_none(), "{name}");
     }
 
+    // Вимкнути можна лише своє: активне чи зупинене.
+    for (name, can) in [
+        ("Оренда", true),
+        ("Журнал «Поле»", true),
+        ("Кіно вдома", false),
+        ("Супермаркет «Лан»", false),
+    ] {
+        assert_eq!(card(&l, now, name).can_off, can, "{name}");
+    }
+
     // Перемикач на Mac вимкнено: кнопки немає, є пояснення.
     let locked = ledger(snap());
+    assert!(!card(&locked, now, "Оренда").can_off);
     let why = card(&locked, now, "Кіно вдома").restore.unwrap().why;
     assert!(why.unwrap().contains("Налаштування"));
 
@@ -241,6 +252,11 @@ fn switched_off_ones_are_listed_and_say_how_to_return() {
     let old = ledger(s);
     assert!(card(&old, now, "Журнал «Поле»").restore.is_none());
     assert!(old.regulars(now).off.is_empty());
+    // Вчорашній Mac повертати вже вміє, а вимикати — ще ні.
+    let mut s = snap();
+    (s.can_change, s.can_sub_off) = (true, false);
+    let c = card(&ledger(s), now, "Журнал «Поле»");
+    assert!(c.restore.is_some() && !c.can_off);
 }
 
 #[test]

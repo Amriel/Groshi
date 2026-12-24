@@ -50,7 +50,7 @@ pub use ask::{
 };
 pub use change::{
     Ccy, Change, Format, InvoiceDraft, Order, Outcome, PaidChange, Prices, ProjectDraft, Receipt,
-    Refusal, Restore, RowDraft, Status, StatusChange, Unit,
+    Refusal, Restore, RowDraft, Status, StatusChange, SwitchOff, Unit,
 };
 pub use fop::{Fop, FopQuarter};
 pub use mask::mask;

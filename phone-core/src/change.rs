@@ -48,6 +48,7 @@ pub enum Change {
         no: String,
     },
     SubscriptionRestore(Restore),
+    SubscriptionOff(SwitchOff),
     /// `of` — номер команди. Попередні значення тримає Mac, тож старих даних
     /// телефон не називає й підробити їх не може.
     Undo {
@@ -172,7 +173,7 @@ pub struct PaidChange {
     pub to: Option<String>,
 }
 
-/// Повернути вимкнену чи зупинену підписку. Вимкнути звідси не можна.
+/// Повернути вимкнену чи зупинену підписку.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Restore {
@@ -182,6 +183,16 @@ pub struct Restore {
     pub off: bool,
     /// Наступне списання; `None` — списання й так свіжі, питати було нічого.
     pub next: Option<String>,
+}
+
+/// Вимкнути свою підписку. На Mac це прапорець: правки й операції лишаються.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchOff {
+    /// Відбиток ключа зі знімка.
+    pub key: String,
+    /// Чи бачила її людина активною; інакше — зупиненою.
+    pub live: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -281,7 +292,7 @@ macro_rules! opaque {
     )*};
 }
 
-opaque!(ProjectDraft RowDraft StatusChange InvoiceDraft PaidChange Restore Receipt);
+opaque!(ProjectDraft RowDraft StatusChange InvoiceDraft PaidChange Restore SwitchOff Receipt);
 
 impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -292,6 +303,7 @@ impl fmt::Debug for Change {
             Change::InvoicePaid(_) => "InvoicePaid",
             Change::InvoiceDoc { .. } => "InvoiceDoc",
             Change::SubscriptionRestore(_) => "SubscriptionRestore",
+            Change::SubscriptionOff(_) => "SubscriptionOff",
             Change::Undo { .. } => "Undo",
         })
     }
@@ -341,6 +353,7 @@ impl Order {
             Change::InvoicePaid(p) => p.check(),
             Change::InvoiceDoc { no } => filled("no", no, NO),
             Change::SubscriptionRestore(r) => r.check(),
+            Change::SubscriptionOff(o) => hex("key", &o.key, 16),
             Change::Undo { of } => hex("of", of, 32),
         }
     }

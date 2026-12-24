@@ -391,7 +391,7 @@ PHONE_HTML = """  <div class="setbox" id="phoneBox" hidden>
     <div class="setgrp" id="phoneChangeRow" hidden>
       <label class="setrow">
         <div class="setrt"><b class="setrn" id="rnPhoneChange">Дозволити зміни з телефона</b>
-          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки й повертати вимкнені підписки. Переказувати гроші, бачити ключі чи міняти ваші реквізити — ні</div></div>
+          <div class="setrd">Телефон зможе змінювати кошториси, виставляти рахунки, вимикати й повертати підписки. Переказувати гроші, бачити ключі чи міняти ваші реквізити — ні</div></div>
         <input type="checkbox" id="phoneChangeSw" class="sw" role="switch" aria-labelledby="rnPhoneChange">
       </label>
       <label class="setrow">
@@ -2017,6 +2017,16 @@ const PHC_OPS = {
     return { receipt: {}, entry: { name: s.merchant, was: s.off ? 'off' : 'stopped', now: 'on', u } };
   },
 
+  /* Лише свою: «Ні» для знайденої — окреме рішення, його телефон не просить. */
+  subscription_off(w, a){
+    const s = phoneSubBy(a.key) || phcNo('missing');
+    if(s.off || !s.confirmed || s.live !== a.live) phcNo('changed');
+    const u = { key: s.key, was: phcSub(w, s.key) };
+    w.subsOff.push(s.key);
+    u.now = phcSub(w, s.key);
+    return { receipt: {}, entry: { name: s.merchant, was: s.live ? 'on' : 'stopped', now: 'off', u } };
+  },
+
   undo(w, a){
     const e = w.phoneDone.find(x => x.id === a.of);
     if(!e) phcNo('missing');
@@ -2067,6 +2077,7 @@ const PHC_UNDO = {
   },
   subscription_restore(w, u){
     if(!phcSame(phcSub(w, u.key), u.now)) phcNo('changed');
+    w.subsOff = w.subsOff.filter(k => k !== u.key);
     if(u.was.off) w.subsOff.push(u.key);
     const at = w.subsMan.findIndex(m => m.key === u.key);
     if(at >= 0) w.subsMan[at] = phcCopy(u.was.own);
@@ -2098,6 +2109,8 @@ const PHC_UNDO = {
     return phcMoney(inv);
   },
 };
+/* В обидва боки — те саме: повернути, що памʼятав стан про цю підписку. */
+PHC_UNDO.subscription_off = PHC_UNDO.subscription_restore;
 function phcUndoIn(w, of){
   const e = w.phoneDone.find(x => x.id === of);
   if(!e) phcNo('missing');
@@ -2139,7 +2152,7 @@ function phcJob(w, id, change){
 
 const PHC_SAID = { project_save:'кошторис збережено', project_status:'стан проєкту змінено',
   invoice_create:'рахунок виставлено', invoice_paid:'оплату оновлено',
-  subscription_restore:'підписку відновлено', undo:'зміну скасовано' };
+  subscription_restore:'підписку відновлено', subscription_off:'підписку вимкнено', undo:'зміну скасовано' };
 
 /* Поки йде запис зміни, знімок чекає: Rust відповідає телефонові одразу після
    диска, той тут же просить дані, і прохання випереджає phcCommit — телефон
@@ -2210,7 +2223,7 @@ function phcLine(e){
   const [title, show] = kind === 'project_status' ? ['Стан', st]
     : kind === 'invoice_paid' ? ['Оплата', paid]
     : kind === 'invoice_create' ? ['Рахунок', bill]
-    : kind === 'subscription_restore' ? ['Підписка', sub] : ['Кошторис', sum];
+    : kind === 'subscription_restore' || kind === 'subscription_off' ? ['Підписка', sub] : ['Кошторис', sum];
   return { title: `${e.of ? 'Скасування: ' + title.toLowerCase() : title} · ${e.name}`,
     text: `${pjLogDate(e.at)} · ${show(e.was)} → ${show(e.now)}${e.undone ? ' · скасовано' : ''}` };
 }

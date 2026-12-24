@@ -4,7 +4,7 @@
 
 use phone_core::{
     Ccy, Change, Format, InvoiceDraft, PaidChange, Prices, ProjectDraft, Restore, RowDraft, Status,
-    StatusChange, Unit,
+    StatusChange, SwitchOff, Unit,
 };
 use zeroize::Zeroizing;
 
@@ -440,6 +440,11 @@ fn w_change(w: &mut W, change: &Change) {
             w.bool(s.off);
             w.opt_str(s.next.as_ref());
         }
+        Change::SubscriptionOff(o) => {
+            w.u8(7);
+            w.str(&o.key);
+            w.bool(o.live);
+        }
     }
 }
 
@@ -502,6 +507,10 @@ fn r_change(r: &mut R) -> Option<Change> {
             key: r.str()?,
             off: r.bool()?,
             next: r.opt_str()?,
+        }),
+        7 => Change::SubscriptionOff(SwitchOff {
+            key: r.str()?,
+            live: r.bool()?,
         }),
         _ => return None,
     })

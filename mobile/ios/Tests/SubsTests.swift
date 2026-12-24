@@ -72,6 +72,31 @@ struct SubsTests {
         #expect(try #require(rig.model.ledger).regulars(now: now).stopped.map(\.title) == ["Журнал «Поле»"])
     }
 
+    @Test func ownSwitchesOffAndCanReturn() async throws {
+        let rig = Rig()
+        rig.phone.mac = demoPhone(name: "ok")
+        await rig.model.activated()
+        let desk = try #require(rig.model.desk)
+        for title in ["Оренда", "Журнал «Поле»"] {
+            let ledger = try #require(rig.model.ledger)
+            let key = try #require(row(ledger, title)).key
+            #expect(ledger.regularCard(now: now, key: key)?.canOff == true)
+            rig.model.presentRegular(key, in: ledger, periods: Periods(), tab: .constant(.pays))
+            await desk.send(.switchOff(key)) { try $0.prepareSwitchOff(ledger: ledger, key: key) }
+            #expect(desk.notice?.text.text == "Підписку вимкнено" && desk.notice?.good == true)
+            // Картка лишається відкритою й уже пропонує зворотне.
+            #expect(desk.last == .switchOff(key) && rig.model.sheet?.id == "sub-\(key)")
+            let fresh = try #require(rig.model.ledger)
+            let card = try #require(fresh.regularCard(now: now, key: key))
+            #expect(!card.canOff && card.restore?.asks == (title != "Оренда"))
+            #expect(fresh.regulars(now: now).off.contains { $0.key == key })
+        }
+        let ledger = try #require(rig.model.ledger)
+        #expect(desk.undo(ledger)?.subscription == true)
+        await desk.send(.undo) { try $0.prepareUndo(ledger: ledger) }
+        #expect(try #require(rig.model.ledger).regulars(now: now).stopped.map(\.title) == ["Журнал «Поле»"])
+    }
+
     @Test func switchOnTheMacDecidesWhetherToOffer() async throws {
         let rig = Rig()
         rig.phone.mac = demoPhone(name: "locked")
@@ -82,6 +107,8 @@ struct SubsTests {
         let desk = try #require(rig.model.desk)
         #expect(await desk.send(.restore(key)) { try $0.prepareRestore(ledger: ledger, key: key, next: nil, now: now) } == nil)
         #expect(desk.notice?.good == false)
+        let own = try #require(row(ledger, "Оренда")).key
+        #expect(ledger.regularCard(now: now, key: own)?.canOff == false)
     }
 
     @Test func sheetOpensOnlyForAKnownSubscription() async throws {

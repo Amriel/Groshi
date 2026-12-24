@@ -56,6 +56,8 @@ pub struct RegularCard {
     pub by_name: bool,
     /// `None` — повертати нічого або Mac ще не вміє.
     pub restore: Option<Restoring>,
+    /// Чи можна вимкнути: своя, Mac це вміє й зміни дозволено.
+    pub can_off: bool,
 }
 
 /// Як повернути вимкнену чи зупинену.
@@ -270,5 +272,6 @@ pub(super) fn card(l: &Ledger, now: i64, key: &str) -> Option<RegularCard> {
         ops,
         by_name,
         restore: restoring(l, &v, r, kind),
+        can_off: kind == Kind::Own && l.snap.can_change && l.snap.can_sub_off,
     })
 }
