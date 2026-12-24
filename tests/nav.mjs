@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import path from 'node:path';
+import {RESTORE_SCRIPT, reloadKeepingStorage} from './helpers/reload.mjs';
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const url = pathToFileURL(path.join(root, 'app/Groshi_app.html')).href;
@@ -10,6 +11,7 @@ const browser = await chromium.launch({executablePath: process.env.CHROMIUM || u
 const errors = [];
 async function open(width, height = 800) {
   const ctx = await browser.newContext({viewport: {width, height}});
+  await ctx.addInitScript(RESTORE_SCRIPT);
   await ctx.addInitScript(() => localStorage.setItem('wizDone', 'true'));
   const page = await ctx.newPage();
   page.on('pageerror', e => errors.push(e.message));
@@ -110,7 +112,8 @@ try {
     // звуження зберігається після перезавантаження
     await page.click('#navToggle'); await page.waitForTimeout(300);
     assert.ok(await page.evaluate(() => shellEl.classList.contains('collapsed')), 'панель не звузилась');
-    await page.reload(); await page.waitForFunction(() => typeof window.go === 'function');
+    // Звичайний reload на CI зрідка випереджав запис localStorage (див. helpers/reload.mjs).
+    await reloadKeepingStorage(page); await page.waitForFunction(() => typeof window.go === 'function');
     assert.ok(await page.evaluate(() => shellEl.classList.contains('collapsed')), 'стан звуження не збережено');
     await ctx.close(); }
 
